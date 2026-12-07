@@ -6,17 +6,42 @@ BIM 户型图语义分割 - ONNX 部署版
 模型: M2_UNet_ResNet34_DA (mIoU = 0.787)
 """
 
-import os
+from importlib.util import find_spec
 import numpy as np
 import cv2
 from pathlib import Path
 
-try:
-    import onnxruntime as ort
-    HAS_ONNX = True
-except ImportError:
-    HAS_ONNX = False
-    print("[WARN] onnxruntime not installed. Run: pip install onnxruntime")
+HAS_ONNX = find_spec("onnxruntime") is not None
+
+
+def filter_annotation_overlap(result, labels, stats, wall_probability, annotation_mask,
+                              source_bgr=None):
+    """Remove annotation artifacts without discarding their connected walls."""
+    if annotation_mask is None:
+        return
+    annotated = annotation_mask > 0
+    if not annotated.any():
+        return
+
+    overlap_counts = np.bincount(labels[annotated], minlength=len(stats))
+    affected = overlap_counts > 0.3 * stats[:, cv2.CC_STAT_AREA]
+    affected[0] = False
+    if not affected.any():
+        return
+    candidate = affected[labels] & (result == 1)
+    remove = annotated & (wall_probability <= 0.5)
+
+    if source_bgr is not None:
+        # On a black canvas, restored predictions can extend into empty space.
+        # Keep a small neighborhood around visible strokes, including faint CAD ink.
+        black = cv2.inRange(source_bgr, (0, 0, 0), (24, 24, 24))
+        if cv2.countNonZero(black) > black.size // 2:
+            radius = max(1, round(min(black.shape) / 512))
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+            empty = cv2.erode(black, kernel)
+            remove |= empty != 0
+
+    result[candidate & remove] = 0
 
 
 class FloorplanSegmenterONNX:
@@ -32,6 +57,8 @@ class FloorplanSegmenterONNX:
     def __init__(self, model_path=None):
         if not HAS_ONNX:
             raise ImportError("onnxruntime is required. Install: pip install onnxruntime")
+
+        import onnxruntime as ort
 
         if model_path is None:
             model_path = str(Path(__file__).parent / "M2_DA_best.onnx")
@@ -114,7 +141,7 @@ class FloorplanSegmenterONNX:
 
     # ============ 后处理 ============
 
-    def postprocess_mask(self, pred, probs, img_shape, annotation_mask=None):
+    def postprocess_mask(self, pred, probs, img_shape, annotation_mask=None, *, source_bgr=None):
         """去噪、去假墙、门窗增强"""
         h, w = img_shape[:2]
         result = pred.copy()
@@ -144,12 +171,10 @@ class FloorplanSegmenterONNX:
                 should_remove = True
             if aspect > 15 and compactness < 0.1:
                 should_remove = True
-            if annotation_mask is not None:
-                annot_overlap = (comp_mask & (annotation_mask > 0)).sum() / max(comp_mask.sum(), 1)
-                if annot_overlap > 0.3:
-                    should_remove = True
             if should_remove:
                 result[comp_mask] = 0
+
+        filter_annotation_overlap(result, labels, stats, probs[1], annotation_mask, source_bgr)
 
         # 门窗概率增强
         window_boost = (probs[2] > 0.15) & (result == 0)
@@ -187,7 +212,7 @@ class FloorplanSegmenterONNX:
         pred_raw, probs = self._run_inference(model_input)
 
         if use_preprocessing:
-            pred_final = self.postprocess_mask(pred_raw, probs, orig_bgr.shape, annot_mask)
+            pred_final = self.postprocess_mask(pred_raw, probs, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         else:
             pred_final = pred_raw
 
