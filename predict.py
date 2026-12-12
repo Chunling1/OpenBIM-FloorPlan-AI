@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+from importlib.util import find_spec
 from pathlib import Path
 
 import cv2
@@ -25,6 +26,52 @@ def model_path(model, backend, folder=None):
         if legacy.is_file():
             return legacy
     return path
+
+
+def cuda_name():
+    """An ONNX-only installation must work without importing torch."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return torch.cuda.get_device_name(0)
+    except (ImportError, RuntimeError, OSError, AssertionError):
+        pass
+    return None
+
+
+def torch_ready():
+    return all(find_spec(m) is not None for m in
+               ("torch", "segmentation_models_pytorch", "safetensors", "timm"))
+
+
+def select_runtime(model, backend="auto", folder=None, device="auto", precision="fp32"):
+    if model not in MODELS or backend not in ("auto", "onnx", "torch"):
+        raise ValueError("Unknown model or backend")
+    if device not in ("auto", "cpu", "cuda") or precision not in ("fp32", "fp16"):
+        raise ValueError("Unknown device or precision")
+    if precision == "fp16":
+        if device == "cpu":
+            raise ValueError("FP16 requires CUDA")
+        device = "cuda"
+    if backend == "onnx" and device == "cuda":
+        raise ValueError("CUDA requires PyTorch in this build")
+    pt = model_path(model, "torch", folder)
+    onnx = model_path(model, "onnx", folder)
+    if backend != "onnx" and device != "cpu" and pt.is_file():
+        if torch_ready() and cuda_name():
+            return "torch", "cuda", pt
+    if device == "cuda":
+        if not pt.is_file():
+            raise FileNotFoundError(f"Missing {pt.name} for CUDA")
+        raise ValueError("CUDA unavailable. Check the GPU driver and PyTorch installation.")
+    if backend == "onnx" or (backend == "auto" and onnx.is_file()
+                             and find_spec("onnxruntime") is not None):
+        return "onnx", "cpu", onnx
+    if backend == "auto" and not pt.is_file():
+        if onnx.is_file():
+            raise ImportError("Install onnxruntime to load ONNX weights")
+        raise FileNotFoundError(f"Missing {onnx.name} or {pt.name} in model directory")
+    return "torch", "cpu", pt
 
 
 def starts(n, tile, step):
@@ -57,14 +104,18 @@ def blend(rgb, infer, settings):
 
 class Predictor(FloorplanSegmenterONNX):
     """Reuse the v1.0 CAD cleanup and overlay in both backends."""
-    def __init__(self, model=CONFIG["default"], backend="onnx", folder=None,
-                 device="cpu", threads=4):
-        path = model_path(model, backend, folder)
+    def __init__(self, model=CONFIG["default"], backend="auto", folder=None,
+                 device="auto", threads=4, precision="fp32"):
+        self.allow_cpu = device == "auto" and precision == "fp32"
+        self.request = (model, backend, folder, threads)
+        backend, device, path = select_runtime(model, backend, folder, device, precision)
         if not path.is_file():
             raise FileNotFoundError(f"Missing {path.name} in model directory")
-        if threads < 1 or (backend == "onnx" and device != "cpu"):
-            raise ValueError("Use positive threads and CPU for ONNX")
+        if threads < 1:
+            raise ValueError("Use positive threads")
         self.model_id, self.backend, self.device = model, backend, device
+        self.precision = precision
+        self.fallback = None
         self.spec = MODELS[model]
         self.img_size = self.spec["size"]
         self.mean = np.array(CONFIG["mean"], np.float32)
@@ -84,7 +135,19 @@ class Predictor(FloorplanSegmenterONNX):
             import torch
             from model_arch import load_net
             torch.set_num_threads(threads)
-            self.net = load_net(self.spec, path).to(device)
+            self.net = load_net(self.spec, path)
+            try:
+                self.net.to(device)
+            except torch.cuda.OutOfMemoryError:
+                if not self.allow_cpu or device != "cuda":
+                    raise
+                self._switch_to_cpu()
+
+    def _switch_to_cpu(self):
+        model, backend, folder, threads = self.request
+        del self.net
+        self.__init__(model, backend, folder, device="cpu", threads=threads)
+        self.fallback = "CUDA out of memory"
 
     def _forward(self, rgb):
         h, w = rgb.shape[:2]
@@ -96,8 +159,10 @@ class Predictor(FloorplanSegmenterONNX):
             out = self.session.run(None, {self.input_name: x})[0]
         else:
             import torch
-            with torch.inference_mode():
-                out = self.net(torch.from_numpy(x).to(self.device)).cpu().numpy()
+            with torch.inference_mode(), torch.autocast(
+                device_type=self.device, dtype=torch.float16, enabled=self.precision == "fp16"
+            ):
+                out = self.net(torch.from_numpy(x).to(self.device)).float().cpu().numpy()
         channels = 6 if self.spec["thresholds"] else 4
         if out.shape != (1, channels, s, s) or not np.isfinite(out).all():
             raise ValueError("Invalid logits")
@@ -110,6 +175,16 @@ class Predictor(FloorplanSegmenterONNX):
         return cv2.resize(prob.transpose(1, 2, 0), (w, h), interpolation=cv2.INTER_LINEAR)
 
     def predict(self, image, preprocessing="auto", slide=False):
+        if self.device == "cuda" and self.allow_cpu:
+            import torch
+            try:
+                return self._predict(image, preprocessing, slide)
+            except torch.cuda.OutOfMemoryError:
+                pass
+            self._switch_to_cpu()
+        return self._predict(image, preprocessing, slide)
+
+    def _predict(self, image, preprocessing, slide):
         if isinstance(image, (Path, str)):
             image = cv2.imdecode(np.fromfile(image, np.uint8), cv2.IMREAD_COLOR)
         if image is None or image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
@@ -138,6 +213,7 @@ class Predictor(FloorplanSegmenterONNX):
                 aux["passage"] &= mask == 0
         return dict(mask=mask, auxiliary=aux, overlay=self._make_overlay(image, mask),
                     probabilities=p, info=dict(model=self.model_id, backend=self.backend,
+                    device=self.device, precision=self.precision, fallback=self.fallback,
                     sha256=self.sha256, preprocessing="cad" if cad else "rgb",
                     tiled=use_tiles, image_size=[image.shape[1], image.shape[0]]))
 
@@ -146,9 +222,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("image", type=Path)
     ap.add_argument("--model", choices=MODELS, default=CONFIG["default"])
-    ap.add_argument("--backend", choices=["torch", "onnx"], default="onnx")
+    ap.add_argument("--backend", choices=["auto", "torch", "onnx"], default="auto")
     ap.add_argument("--models", type=Path)
-    ap.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    ap.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    ap.add_argument("--precision", choices=["fp32", "fp16"], default="fp32")
     ap.add_argument("--slide", action="store_true")
     ap.add_argument("--preprocessing", choices=["auto", "cad", "none"], default="auto")
     ap.add_argument("--out", type=Path, default=Path("output"))
@@ -165,8 +242,11 @@ def main():
         ap.error("--scale must be finite and positive")
     if args.out.is_dir() and any(args.out.iterdir()):
         ap.error("Choose an empty --out directory to avoid mixing runs")
-    net = Predictor(args.model, args.backend, args.models, args.device)
-    result = net.predict(args.image, args.preprocessing, args.slide)
+    try:
+        net = Predictor(args.model, args.backend, args.models, args.device, precision=args.precision)
+        result = net.predict(args.image, args.preprocessing, args.slide)
+    except (ValueError, FileNotFoundError, ImportError, RuntimeError) as error:
+        ap.error(str(error))
     dest = args.out
     dest.mkdir(parents=True, exist_ok=True)
     mask, aux = result["mask"], result["auxiliary"]

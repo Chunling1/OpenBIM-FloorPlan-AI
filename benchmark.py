@@ -41,15 +41,25 @@ def summarize(rows):
 
 def single(args):
     cv2.setNumThreads(1)
-    model, backend = args.single
-    net = Predictor(model, backend, args.models, threads=args.threads)
+    model, backend, device, precision = args.single
+    net = Predictor(model, backend, args.models, device=device,
+                    threads=args.threads, precision=precision)
+    gpu = device == "cuda"
+    if gpu:
+        import torch
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
     first = next(cases())[2]
     for _ in range(2):
         net.predict(first)
     rows, masks = [], []
     for name, digest, image, gt, high, passage, _ in cases():
+        if gpu:
+            torch.cuda.synchronize()
         t = time.perf_counter()
         result = net.predict(image)
+        if gpu:
+            torch.cuda.synchronize()
         dt = 1000*(time.perf_counter()-t)
         mask = result["mask"]
         cm = np.bincount((4*gt+mask).ravel(), minlength=16).reshape(4, 4)
@@ -71,6 +81,10 @@ def single(args):
         if sys.platform != "darwin":
             peak *= 1024
     report = dict(model=model, backend=backend, weights_sha256=net.sha256, seed=SEED,
+                  device=net.device, precision=net.precision,
+                  gpu=torch.cuda.get_device_name(0) if gpu else None,
+                  cuda=torch.version.cuda if gpu else None,
+                  peak_allocated_mib=torch.cuda.max_memory_allocated() / 1048576 if gpu else None,
                   version=CONFIG["version"], peak_process_mib=peak/1048576,
                   cpu=platform.processor(), os=platform.system(), python=platform.python_version(),
                   versions=dict(numpy=np.__version__, opencv=cv2.__version__,
@@ -79,19 +93,20 @@ def single(args):
                   size=[512, 448], preprocessing="auto", overall=summarize(rows),
                   by_mode={m: summarize([r for r in rows if r["case"].endswith("-"+m)])
                            for m in MODES}, rows=rows)
-    stem = args.out / (model + "-" + backend)
+    suffix = "cuda-" + precision if gpu else backend
+    stem = args.out / (model + "-" + suffix)
     np.save(stem.with_suffix(".npy"), np.stack(masks), allow_pickle=False)
     stem.with_suffix(".json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    print(model, backend, report["overall"], flush=True)
+    print(model, suffix, report["overall"], flush=True)
 
 
-def compare(folder, model):
+def compare(folder, model, other="onnx", reference="torch"):
     def read(backend):
         stem = folder / (model + "-" + backend)
         meta = json.loads(stem.with_suffix(".json").read_text(encoding="utf8"))
         return [r["sha256"] for r in meta["rows"]], np.load(stem.with_suffix(".npy"))
-    a, x = read("torch")
-    b, y = read("onnx")
+    a, x = read(reference)
+    b, y = read(other)
     if a != b or x.shape != y.shape:
         raise ValueError("Cannot compare different cases")
     diff = x ^ y
@@ -104,10 +119,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--models", type=Path)
     ap.add_argument("--out", type=Path, default=Path("benchmark-output"))
-    ap.add_argument("--backend", choices=("both", "onnx", "torch"), default="onnx")
+    ap.add_argument("--backend", choices=("both", "onnx", "torch"))
+    ap.add_argument("--matrix", action="store_true", help="CPU ONNX, CPU torch, CUDA FP32 and FP16")
+    ap.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    ap.add_argument("--precision", choices=("fp32", "fp16"), default="fp32")
     ap.add_argument("--model", choices=MODELS)
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--single", nargs=2, help=argparse.SUPPRESS)
+    ap.add_argument("--single", nargs=4, help=argparse.SUPPRESS)
     ap.add_argument("--examples", action="store_true", help="Generate examples only")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -118,13 +136,30 @@ def main():
         return
     if args.single:
         return single(args)
+    if args.matrix:
+        if args.backend or args.device != "cpu" or args.precision != "fp32":
+            ap.error("--matrix already specifies backend, device and precision")
+        runs = [("onnx", "cpu", "fp32"), ("torch", "cpu", "fp32"),
+                ("torch", "cuda", "fp32"), ("torch", "cuda", "fp16")]
+    elif args.device == "cuda":
+        if args.backend not in (None, "torch"):
+            ap.error("CUDA requires torch")
+        runs = [("torch", "cuda", args.precision)]
+    else:
+        if args.precision != "fp32":
+            ap.error("Use --device cuda for FP16")
+        backends = ["torch", "onnx"] if args.backend == "both" else [args.backend or "onnx"]
+        runs = [(b, "cpu", "fp32") for b in backends]
     pairs = {}
     for model in ([args.model] if args.model else MODELS):
-        for backend in (["torch", "onnx"] if args.backend == "both" else [args.backend]):
-            subprocess.run([sys.executable, __file__, *sys.argv[1:], "--single", model, backend],
+        for run in runs:
+            subprocess.run([sys.executable, __file__, *sys.argv[1:], "--single", model, *run],
                            check=True)
-        if args.backend == "both":
+        if args.matrix or args.backend == "both":
             pairs[model] = compare(args.out, model)
+        if args.matrix:
+            pairs[model]["cpu_vs_cuda"] = compare(args.out, model, "cuda-fp32")
+            pairs[model]["cuda_fp32_vs_fp16"] = compare(args.out, model, "cuda-fp16", "cuda-fp32")
     if pairs:
         (args.out / "parity.json").write_text(json.dumps(pairs, indent=2), encoding="utf8")
 

@@ -17,13 +17,15 @@ from pathlib import Path
 import numpy as np
 import cv2
 from functools import lru_cache
+from importlib.util import find_spec
 
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
 import uvicorn
 
-from predict import Predictor, CONFIG, MODELS, model_path
+import predict as inference
+from predict import Predictor, CONFIG, MODELS, model_path, select_runtime
 from mask_to_ifc import compute_geometry, extract_openings
 from energy_calc import calculate_building_energy
 
@@ -61,17 +63,22 @@ def init_db():
         print(f"[-] Database initialization failed: {e}")
 
 @lru_cache(maxsize=1)
-def get_segmenter(model, backend):
-    if backend == "auto":
-        backend = "onnx" if model_path(model, "onnx").exists() else "torch"
-    return Predictor(model, backend)
+def get_segmenter(model, backend, device, precision):
+    return Predictor(model, backend, device=device, precision=precision)
 
 
-def recognize(image, model, backend, slide, preprocessing):
+def recognize(image, model, backend, slide, preprocessing, device, precision):
     try:
-        result = get_segmenter(model, backend).predict(image, preprocessing, slide)
+        net = get_segmenter(model, backend, device, precision)
+        result = net.predict(image, preprocessing, slide)
+        if result["info"]["fallback"]:
+            get_segmenter.cache_clear()
     except (ValueError, FileNotFoundError, ImportError) as error:
         return JSONResponse({"error": str(error)}, status_code=400)
+    except RuntimeError as error:
+        if "out of memory" in str(error).lower():
+            return JSONResponse({"error": "显存不足，请选择 CPU 或减小图像尺寸"}, status_code=503)
+        raise
     result["info"]["auxiliary_pixels"] = {
         name: int(layer.sum()) for name, layer in result["auxiliary"].items()
     }
@@ -140,6 +147,8 @@ async def predict(
     preprocessing: str = Form("auto"),
     model: str = Form(CONFIG["default"]),
     backend: str = Form("auto"),
+    device: str = Form("auto"),
+    precision: str = Form("fp32"),
     slide: bool = Form(False),
 ):
     """
@@ -154,7 +163,7 @@ async def predict(
             return JSONResponse({"error": "无法解码图片"}, status_code=400)
 
         h, w = img_bgr.shape[:2]
-        result = recognize(img_bgr, model, backend, slide, preprocessing)
+        result = recognize(img_bgr, model, backend, slide, preprocessing, device, precision)
         if isinstance(result, JSONResponse):
             return result
         mask = result["mask"]
@@ -206,6 +215,8 @@ async def energy_ai_recognize(
     preprocessing: str = Form("auto"),
     model: str = Form(CONFIG["default"]),
     backend: str = Form("auto"),
+    device: str = Form("auto"),
+    precision: str = Form("fp32"),
     slide: bool = Form(False),
     report_number: str = Form(""),
 ):
@@ -220,7 +231,7 @@ async def energy_ai_recognize(
             return JSONResponse({"error": "图片解码失败"}, status_code=400)
 
         h, w = img_bgr.shape[:2]
-        result = recognize(img_bgr, model, backend, slide, preprocessing)
+        result = recognize(img_bgr, model, backend, slide, preprocessing, device, precision)
         if isinstance(result, JSONResponse):
             return result
         mask = result["mask"]
@@ -393,9 +404,26 @@ async def get_energy_report_details(report_number: str):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "model": CONFIG["default"], "device": "CPU",
-            "version": CONFIG["version"],
-            "available": {m: [b for b in ("onnx", "torch") if model_path(m, b).is_file()] for m in MODELS}}
+    backends = []
+    if find_spec("onnxruntime") is not None:
+        backends.append("onnx")
+    if inference.torch_ready():
+        backends.append("torch")
+    gpu = inference.cuda_name() if "torch" in backends else None
+    preferred = {}
+    available = {}
+    for model in MODELS:
+        available[model] = [b for b in ("onnx", "torch") if model_path(model, b).is_file()]
+        try:
+            backend, device, path = select_runtime(model)
+        except (FileNotFoundError, ImportError):
+            continue
+        if path.is_file() and backend in backends:
+            preferred[model] = dict(backend=backend, device=device)
+    default = preferred.get(CONFIG["default"], {})
+    return {"status": "ok", "model": CONFIG["default"], "version": CONFIG["version"],
+            "device": default.get("device", "unavailable").upper(),
+            "cuda": gpu, "backends": backends, "preferred": preferred, "available": available}
 
 
 @app.get("/api/model-info")

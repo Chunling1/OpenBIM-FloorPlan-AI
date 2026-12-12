@@ -27,6 +27,7 @@
     const splitHandle = $('#splitHandle');
     const viewerContainer = $('#viewerContainer');
 
+    const runtime = runtimePicker($('#backendChoice'), $('#modelChoice'), deviceBadge);
     let selectedFile = null;
     let timerInterval = null;
 
@@ -39,7 +40,6 @@
         setupRadio();
         setupTabs();
         setupSplit();
-        checkHealth();
     }
 
     // ======== Background Particles ========
@@ -213,17 +213,6 @@
         document.addEventListener('mouseup', () => { isDragging = false; });
     }
 
-    // ======== Health Check ========
-    async function checkHealth() {
-        try {
-            const res = await fetch('/api/health');
-            const data = await res.json();
-            deviceBadge.textContent = data.device || '—';
-        } catch {
-            deviceBadge.textContent = 'offline';
-        }
-    }
-
     // ======== Run Prediction ========
     async function runPrediction() {
         if (!selectedFile) return;
@@ -251,7 +240,7 @@
         form.append('file', selectedFile);
         form.append('preprocessing', preprocessing);
         form.append('model', $('#modelChoice').value);
-        form.append('backend', $('#backendChoice').value);
+        runtime.append(form);
         form.append('slide', $('#slideChoice').checked);
         $('#auxInfo').textContent = '';
         $('#auxLinks').replaceChildren();
@@ -267,9 +256,10 @@
                 emptyState.style.display = 'flex';
             } else if (data.success) {
                 const info = data.inference;
+                runtime.show(info);
                 const aux = info.auxiliary_pixels;
                 $('#modelBadge span:last-child').textContent = info.model + ' · ' + info.backend;
-                $('#auxInfo').textContent = (info.tiled ? '滑窗融合' : '整图识别') +
+                $('#auxInfo').textContent = (info.fallback ? '显存不足，已回退到 CPU · ' : '') + (info.tiled ? '滑窗融合' : '整图识别') +
                     (aux.passage === undefined ? '' : ' · 高窗候选 ' + aux.high_window +
                     ' px · 通道候选 ' + aux.passage + ' px（待核）');
                 for (const [name, png] of Object.entries(data.auxiliary)) {
@@ -352,7 +342,7 @@
         statMeta.innerHTML = `
             <span class="stat-meta-item">Size: <strong>${data.image_size[0]}×${data.image_size[1]}</strong></span>
             <span class="stat-meta-item">Time: <strong>${data.elapsed_sec}s</strong></span>
-            <span class="stat-meta-item">Model: <strong>${data.inference.model}</strong></span>
+            <span class="stat-meta-item"><strong>${data.inference.model} · ${data.inference.device.toUpperCase()} · ${data.inference.precision.toUpperCase()}</strong></span>
         `;
 
         // Geo Panel

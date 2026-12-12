@@ -27,7 +27,7 @@
         <div class="nav-info">
             <div class="model-badge" id="modelBadge">
                 <span class="dot green"></span>
-                <span>v1.5 · 本地推理</span>
+                <span>v1.5.1 · 本地推理</span>
             </div>
             <a class="github-btn" href="/energy">能耗估算</a>
             <a href="https://github.com/Chunling1/OpenBIM-FloorPlan-AI" class="github-btn" target="_blank" rel="noopener noreferrer">
@@ -74,10 +74,7 @@
                         <option value="D">D · ResNet34 · 512</option>
                         <option value="E">E · ConvNeXt-Tiny · 768</option>
                     </select>
-                    <select id="backendChoice" aria-label="推理后端" style="padding:9px;color:inherit;background:#182233;border:1px solid #455568;border-radius:8px">
-                        <option value="auto">自动选择后端</option>
-                        <option value="onnx">ONNX Runtime · CPU</option>
-                        <option value="torch">PyTorch · CPU</option>
+                    <select id="backendChoice" aria-label="推理设备与精度" style="padding:9px;color:inherit;background:#182233;border:1px solid #455568;border-radius:8px">
                     </select>
                     <label><input type="checkbox" id="slideChoice"> 大图滑窗融合（长边超过 1024 px）</label>
                     <div id="auxLinks" style="display:flex;gap:12px"></div>
@@ -204,9 +201,10 @@
 
     <!-- 底部信息 -->
     <footer class="footer-bar">
-        <span>OpenBIM FloorPlan AI v1.5 · 本地识别 · 模型输出需人工核验</span>
+        <span>OpenBIM FloorPlan AI v1.5.1 · 本地识别 · 模型输出需人工核验</span>
     </footer>
 
+    <script src="/static/runtime.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>

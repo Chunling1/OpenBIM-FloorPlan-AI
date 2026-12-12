@@ -153,7 +153,7 @@ def test_paired_sliding_on_real_models(model):
     if os.getenv("OPENBIM_PAIRED") != "1":
         pytest.skip("Set OPENBIM_PAIRED=1 with both weight formats")
     image = cv2.resize(next(cases())[2], (1100, 640))
-    a, b = [Predictor(model, backend).predict(image, slide=True) for backend in ("torch","onnx")]
+    a, b = [Predictor(model, backend, device="cpu").predict(image, slide=True) for backend in ("torch","onnx")]
     assert a["mask"].shape == image.shape[:2]
     assert a["info"]["tiled"] and b["info"]["tiled"]
     assert float(np.mean(a["mask"] != b["mask"])) < .001

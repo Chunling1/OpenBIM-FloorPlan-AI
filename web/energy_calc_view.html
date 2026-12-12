@@ -629,7 +629,7 @@
             </div>
             <button class="btn btn-secondary" onclick="openHistoryDrawer()" style="padding: 6px 16px; height: 34px; font-size: 13px; border: 1px solid var(--border);">📂 历史报告</button>
             <div class="status-badge">
-                <span class="status-dot"></span>
+                <span id="energyRuntime" aria-live="polite" style="white-space:nowrap">检测中</span>
                 <select class="form-control" id="energyModel" aria-label="模型">
                     <option>M2-DA</option><option>D</option><option>E</option>
                 </select>
@@ -679,6 +679,8 @@
                 上传您的建筑平面图纸（支持 PNG、JPG、BMP 格式）。本页按度日数估算，尚未区分内外墙。请核实比例尺、面积与围护结构参数。
             </p>
 
+            <label for="energyBackend">推理设备与精度</label>
+            <select id="energyBackend" class="form-control" style="max-width:290px;margin:0 0 16px 8px"></select>
             <div class="upload-wrapper" id="uploadWrapper">
                 <div class="upload-icon-large">☁️</div>
                 <div class="upload-text">点击或拖拽文件到这里上传</div>
@@ -976,7 +978,10 @@
         <div class="loader-text" id="loaderText">正在分析图纸空间属性...</div>
     </div>
 
+    <script src="/static/runtime.js"></script>
     <script>
+        const runtime = runtimePicker(document.getElementById('energyBackend'),
+            document.getElementById('energyModel'), document.getElementById('energyRuntime'));
         let currentStep = 1;
         let reportNumber = '';
         let aiResultData = null;
@@ -1088,6 +1093,7 @@
         // 发送文件到后台进行 AI 构件分割
         async function handleFile(file) {
             const fd = new FormData();
+            runtime.append(fd);
             fd.append('raster_file', file);
             fd.append('preprocessing', 'auto');
             fd.append('model', document.getElementById('energyModel').value);
@@ -1111,6 +1117,7 @@
                     throw new Error(data.error);
                 }
 
+                runtime.show(data.inference);
                 aiResultData = data;
                 
                 document.getElementById('imgOriginal').src = 'data:image/jpeg;base64,' + data.images.original;
