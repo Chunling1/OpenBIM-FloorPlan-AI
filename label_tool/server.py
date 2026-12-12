@@ -12,8 +12,6 @@ import os
 import json
 import base64
 import argparse
-import getpass
-import platform
 from datetime import datetime, timezone
 
 import numpy as np
@@ -158,11 +156,7 @@ class LabelToolHTTPHandler(BaseHTTPRequestHandler):
                 if (MASK_DIR / npy_name).exists():
                     mask_files.append(npy_name)
             result = {
-                'contributor': getpass.getuser(),
-                'hostname': platform.node(),
                 'exported_at': datetime.now(timezone.utc).isoformat(),
-                'data_dir': str(DATA_DIR),
-                'mask_dir': str(MASK_DIR),
                 'total_images': len(images),
                 'labeled_count': len(mask_files),
                 'mask_files': mask_files,

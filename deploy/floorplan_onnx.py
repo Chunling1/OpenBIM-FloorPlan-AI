@@ -61,9 +61,11 @@ class FloorplanSegmenterONNX:
         import onnxruntime as ort
 
         if model_path is None:
-            model_path = str(Path(__file__).parent / "M2_DA_best.onnx")
+            model_path = Path(__file__).resolve().parents[1] / "models" / "M2-DA.onnx"
+            if not model_path.exists():
+                model_path = Path(__file__).parent / "M2_DA_best.onnx"
 
-        providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        providers = [p for p in ('CUDAExecutionProvider', 'CPUExecutionProvider') if p in ort.get_available_providers()]
         self.session = ort.InferenceSession(str(model_path), providers=providers)
         self.input_name = self.session.get_inputs()[0].name
         self.img_size = 512
@@ -256,27 +258,8 @@ class FloorplanSegmenterONNX:
         return stats
 
     def _extract_geometry(self, mask, scale=1.0):
-        result = {"walls": [], "windows": [], "doors": []}
-        class_map = {1: "walls", 2: "windows", 3: "doors"}
-        for cls_id, key in class_map.items():
-            cls_mask = (mask == cls_id).astype(np.uint8) * 255
-            kernel = np.ones((3, 3), np.uint8)
-            cls_mask = cv2.morphologyEx(cls_mask, cv2.MORPH_CLOSE, kernel)
-            contours, _ = cv2.findContours(cls_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            for cnt in contours:
-                area = cv2.contourArea(cnt)
-                if area < 50:
-                    continue
-                epsilon = 0.02 * cv2.arcLength(cnt, True)
-                approx = cv2.approxPolyDP(cnt, epsilon, True)
-                pts = [[float(p[0][0]) * scale, float(p[0][1]) * scale] for p in approx]
-                x, y, bw, bh = cv2.boundingRect(cnt)
-                result[key].append({
-                    "pts": pts,
-                    "area": float(area) * scale * scale,
-                    "bbox": [float(x)*scale, float(y)*scale, float(bw)*scale, float(bh)*scale],
-                })
-        return result
+        from mask_to_ifc import compute_geometry
+        return compute_geometry(mask, scale)
 
 
 # ============ 与现有 web_server.py 集成的工厂函数 ============

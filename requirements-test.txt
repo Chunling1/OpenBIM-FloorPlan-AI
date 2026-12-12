@@ -1,0 +1,5 @@
+pytest>=8
+ifcopenshell>=0.8
+httpx>=0.27,<1
+shapely>=2
+lark>=1.2

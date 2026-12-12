@@ -1,0 +1,82 @@
+{
+  "version": "1.5.0",
+  "default": "M2-DA",
+  "classes": [
+    "background",
+    "wall",
+    "window",
+    "door"
+  ],
+  "auxiliary": [
+    "high_window",
+    "passage"
+  ],
+  "color": "RGB",
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "resize": "bilinear-square-no-padding",
+  "restore": "bilinear-probabilities",
+  "sliding": {
+    "tile": 1024,
+    "stride": 680,
+    "local_weight": 0.65,
+    "gaussian": 2
+  },
+  "models": {
+    "M2-DA": {
+      "encoder": "resnet34",
+      "size": 512,
+      "thresholds": null,
+      "passage_background_only": false,
+      "preprocessing": "auto-cad",
+      "torch": "M2-DA.safetensors",
+      "onnx": "M2-DA.onnx",
+      "legacy": "M2_DA_FT_v2_best.pt",
+      "sha256": {
+        "M2-DA.safetensors": "2afc7d57c253fdbd548b7b82ae82bab3178a8fd2035b445f80e5e49a966add83",
+        "M2-DA.onnx": "a6abb70cc07c328696d950ba2162f9d1a475ff7e492a03b535ae0523282764b5",
+        "M2_DA_FT_v2_best.pt": "cd7f41460ca1d3cc99bca9c61db8ac83d0381ddec385d55257e3ccb99967ffd7"
+      }
+    },
+    "D": {
+      "encoder": "resnet34",
+      "size": 512,
+      "thresholds": [
+        0.75,
+        0.731
+      ],
+      "passage_background_only": true,
+      "preprocessing": "rgb",
+      "torch": "D.safetensors",
+      "onnx": "D.onnx",
+      "sha256": {
+        "D.safetensors": "3de75b5f3526cbf1eca90e806c912b13afa7c74f52356ae1d86f21c5117f39fc",
+        "D.onnx": "429806dd24f4b890936581b79510edb6e0c0ff7008f4f7a9ee6009162aaa4723"
+      }
+    },
+    "E": {
+      "encoder": "tu-convnext_tiny.fb_in22k_ft_in1k_384",
+      "size": 768,
+      "thresholds": [
+        0.974,
+        0.182
+      ],
+      "passage_background_only": true,
+      "preprocessing": "rgb",
+      "torch": "E.safetensors",
+      "onnx": "E.onnx",
+      "sha256": {
+        "E.safetensors": "decf38bc4c5474d4c0f0c34b49068e304dd82c9ce5b7dfd6c75118872c061ebe",
+        "E.onnx": "e81a10d91fc1c89cf121c514e3e22c07722df0796ad9a8876c8f60afa1ffeaf1"
+      }
+    }
+  }
+}

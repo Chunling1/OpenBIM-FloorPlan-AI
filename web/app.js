@@ -135,6 +135,12 @@
     function handleFile(file) {
         if (!file.type.startsWith('image/')) return;
         selectedFile = file;
+        statsPanel.style.display = 'none';
+        geoPanel.style.display = 'none';
+        resultView.style.display = 'none';
+        emptyState.style.display = 'flex';
+        $('#auxLinks').replaceChildren();
+        $('#auxInfo').textContent = '';
 
         const reader = new FileReader();
         reader.onload = (e) => {
@@ -148,6 +154,12 @@
 
     function clearFile() {
         selectedFile = null;
+        resultView.style.display = 'none';
+        emptyState.style.display = 'flex';
+        statsPanel.style.display = 'none';
+        geoPanel.style.display = 'none';
+        $('#auxLinks').replaceChildren();
+        $('#auxInfo').textContent = '';
         fileInput.value = '';
         uploadInner.style.display = 'flex';
         previewThumb.style.display = 'none';
@@ -195,7 +207,7 @@
             x = Math.max(0.1, Math.min(0.9, x));
             const pct = x * 100;
             splitHandle.style.left = pct + '%';
-            splitPane.querySelector('.split-right').style.left = pct + '%';
+            splitPane.querySelector('.split-right').style.clipPath = 'inset(0 0 0 ' + pct + '%)';
         });
 
         document.addEventListener('mouseup', () => { isDragging = false; });
@@ -234,9 +246,15 @@
 
         // Build form
         const preprocessing = document.querySelector('input[name="preprocess"]:checked').value;
+        const submitted = selectedFile;
         const form = new FormData();
         form.append('file', selectedFile);
         form.append('preprocessing', preprocessing);
+        form.append('model', $('#modelChoice').value);
+        form.append('backend', $('#backendChoice').value);
+        form.append('slide', $('#slideChoice').checked);
+        $('#auxInfo').textContent = '';
+        $('#auxLinks').replaceChildren();
 
         try {
             const res = await fetch('/api/predict', { method: 'POST', body: form });
@@ -245,7 +263,23 @@
             clearInterval(timerInterval);
             loadingOverlay.style.display = 'none';
 
-            if (data.success) {
+            if (submitted !== selectedFile) {
+                emptyState.style.display = 'flex';
+            } else if (data.success) {
+                const info = data.inference;
+                const aux = info.auxiliary_pixels;
+                $('#modelBadge span:last-child').textContent = info.model + ' · ' + info.backend;
+                $('#auxInfo').textContent = (info.tiled ? '滑窗融合' : '整图识别') +
+                    (aux.passage === undefined ? '' : ' · 高窗候选 ' + aux.high_window +
+                    ' px · 通道候选 ' + aux.passage + ' px（待核）');
+                for (const [name, png] of Object.entries(data.auxiliary)) {
+                    const link = document.createElement('a');
+                    link.href = 'data:image/png;base64,' + png;
+                    link.download = name + '.png';
+                    link.textContent = name === 'passage' ? '下载通道层' : '下载高窗层';
+                    link.style.color = '#a9bcff';
+                    $('#auxLinks').append(link);
+                }
                 showResults(data);
             } else {
                 alert('Inference Failed: ' + (data.error || 'Unknown error'));
@@ -256,7 +290,7 @@
             alert('Request Failed: ' + err.message);
         }
 
-        btnPredict.disabled = false;
+        btnPredict.disabled = !selectedFile;
         btnPredict.classList.remove('loading');
         btnPredict.innerHTML = `
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
@@ -318,7 +352,7 @@
         statMeta.innerHTML = `
             <span class="stat-meta-item">Size: <strong>${data.image_size[0]}×${data.image_size[1]}</strong></span>
             <span class="stat-meta-item">Time: <strong>${data.elapsed_sec}s</strong></span>
-            <span class="stat-meta-item">Model: <strong>${data.model_info.name}</strong></span>
+            <span class="stat-meta-item">Model: <strong>${data.inference.model}</strong></span>
         `;
 
         // Geo Panel
@@ -329,7 +363,7 @@
         geoGrid.innerHTML = `
             <div class="geo-card">
                 <div class="geo-count" style="color:#e74c3c">${gs.walls}</div>
-                <div class="geo-label">Walls</div>
+                <div class="geo-label">Wall strips</div>
             </div>
             <div class="geo-card">
                 <div class="geo-count" style="color:#3498db">${gs.windows}</div>

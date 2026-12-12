@@ -10,7 +10,6 @@ import cv2
 from pathlib import Path
 from PIL import Image
 import torch
-import segmentation_models_pytorch as smp
 import albumentations as A
 import json
 import time
@@ -26,15 +25,9 @@ CLASS_NAMES = ["Background", "Wall", "Window", "Door"]
 
 
 def load_model(path):
-    model = smp.Unet(encoder_name="resnet34", encoder_weights=None,
-                     in_channels=3, classes=NUM_CLASSES)
-    ckpt = torch.load(str(path), map_location='cpu', weights_only=False)
-    if 'model_state_dict' in ckpt:
-        model.load_state_dict(ckpt['model_state_dict'])
-    else:
-        model.load_state_dict(ckpt)
-    model.eval()
-    return model
+    from model_arch import load_net
+    from predict import MODELS
+    return load_net(MODELS["M2-DA"], Path(path))
 
 
 def predict(model, img_rgb, device):
@@ -99,9 +92,10 @@ def eval_on_split(model, split, device):
 def main():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     
+    from predict import model_path
     models_config = {
         'M2-Orig': BASE_DIR / "models" / "M2_UNet_ResNet34_best.pt",
-        'M2-DA': BASE_DIR / "models" / "M2_UNet_ResNet34_DA_best.pt",
+        'M2-DA': model_path("M2-DA", "torch"),
     }
     
     print("=" * 70)
