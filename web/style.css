@@ -157,6 +157,7 @@ html, body {
     overflow-y: auto;
 }
 
+.sidebar > * { flex-shrink: 0; }
 .sidebar::-webkit-scrollbar { width: 4px; }
 .sidebar::-webkit-scrollbar-track { background: transparent; }
 .sidebar::-webkit-scrollbar-thumb { background: var(--border-glass); border-radius: 4px; }
@@ -528,6 +529,12 @@ html, body {
     font-variant-numeric: tabular-nums;
 }
 
+.result-view {
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+}
+
 /* View Tabs */
 .view-tabs {
     display: flex;
@@ -570,6 +577,8 @@ html, body {
 }
 .view-pane.active { display: flex; }
 .view-pane img {
+    width: 100%;
+    height: 100%;
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
@@ -600,7 +609,7 @@ html, body {
     overflow: hidden;
 }
 .split-right {
-    left: 50%;
+    clip-path: inset(0 0 0 50%);
 }
 .split-right img {
     left: 50%;
@@ -692,7 +701,11 @@ html, body {
 /* ============ Responsive ============ */
 
 @media (max-width: 900px) {
+    html, body { overflow: auto; }
+    .result-area { flex: none; height: min(85vh, 700px); min-height: 420px; }
+    .sidebar { overflow: visible; }
     .main-container {
+        height: auto;
         flex-direction: column;
     }
     .sidebar {
@@ -704,4 +717,16 @@ html, body {
     .upload-zone { flex: 1; min-width: 200px; }
     .panel { flex: 1; min-width: 200px; }
     .btn-primary { min-width: 200px; }
+}
+
+
+@media (max-width: 670px) {
+    .top-bar { padding: 0 12px; }
+    .nav-info .model-badge, .nav-info #deviceBadge, .nav-info a[target] { display: none; }
+    .logo-text { font-size: 15px; }
+    .main-container { padding: 10px; }
+    .view-tabs { padding: 6px; }
+    .tab { padding: 6px; font-size: 11px; flex: 1; }
+    .legend-bar { gap: 8px; padding: 10px 3px; flex-wrap: wrap; }
+    .footer-bar { position: static; }
 }

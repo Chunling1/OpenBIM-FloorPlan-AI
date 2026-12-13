@@ -19,143 +19,103 @@ import json
 # ============================================================
 
 def extract_wall_segments(mask, min_area=100):
-    """从wall mask提取墙段几何（连通区域 → 最小外接矩形）"""
-    wall_mask = (mask == 1).astype(np.uint8)
-    
-    # 连通区域分析（纯numpy实现）
+    """Exact disjoint rectangles. Filter noise before splitting a connected wall."""
     from scipy import ndimage
-    labeled, n_features = ndimage.label(wall_mask)
-    
-    walls = []
-    for i in range(1, n_features + 1):
-        component = (labeled == i)
-        area = component.sum()
-        if area < min_area:
-            continue
-        
-        # 获取bounding box
-        rows = np.where(component.any(axis=1))[0]
-        cols = np.where(component.any(axis=0))[0]
-        y_min, y_max = rows[0], rows[-1]
-        x_min, x_max = cols[0], cols[-1]
-        
-        width = x_max - x_min + 1
-        height = y_max - y_min + 1
-        
-        # 判断水平/垂直
-        if width >= height:
-            orientation = 'horizontal'
-            cx = (x_min + x_max) / 2
-            cy = (y_min + y_max) / 2
-            length = width
-            thickness = max(height, 3)
-        else:
-            orientation = 'vertical'
-            cx = (x_min + x_max) / 2
-            cy = (y_min + y_max) / 2
-            length = height
-            thickness = max(width, 3)
-        
-        walls.append({
-            'id': i,
-            'bbox': (x_min, y_min, x_max, y_max),
-            'center': (cx, cy),
-            'length': length,
-            'thickness': thickness,
-            'orientation': orientation,
-            'area_px': int(area),
-        })
-    
+    labels, _ = ndimage.label(mask == 1)
+    valid = np.bincount(labels.ravel()) >= min_area
+    valid[0] = False
+    pixels = np.pad(valid[labels], ((0, 1), (1, 1)))
+    active, walls = {}, []
+    for y, row in enumerate(pixels):
+        spans = np.flatnonzero(row[1:] != row[:-1]).reshape(-1, 2)
+        current = {(int(a), int(b)): active.get((a, b), y) for a, b in spans}
+        for (a, b), top in active.items():
+            if (a, b) in current:
+                continue
+            w, h = b-a, y-top
+            walls.append(dict(id=len(walls)+1, bbox=(a, top, b-1, y-1),
+                              center=((a+b)/2, (top+y)/2), length=max(w, h),
+                              thickness=min(w, h), area_px=w*h,
+                              orientation="horizontal" if w >= h else "vertical"))
+        active = current
     return walls
 
 
 def extract_openings(mask, class_id, walls, max_dist=30):
-    """提取门/窗并关联宿主墙"""
+    """Four-connected spans measured on pixel edges, not closed contour lengths."""
     from scipy import ndimage
-    
-    opening_mask = (mask == class_id).astype(np.uint8)
-    labeled, n_features = ndimage.label(opening_mask)
-    
+    labels, _ = ndimage.label(mask == class_id)
+    sizes = np.bincount(labels.ravel())
     openings = []
-    for i in range(1, n_features + 1):
-        component = (labeled == i)
-        area = component.sum()
-        if area < 20:
+    for i, (rows, cols) in enumerate(ndimage.find_objects(labels), start=1):
+        if sizes[i] < 20:
             continue
-        
-        rows = np.where(component.any(axis=1))[0]
-        cols = np.where(component.any(axis=0))[0]
-        y_min, y_max = rows[0], rows[-1]
-        x_min, x_max = cols[0], cols[-1]
-        
-        cx = (x_min + x_max) / 2
-        cy = (y_min + y_max) / 2
-        width = x_max - x_min + 1
-        height = y_max - y_min + 1
-        
-        # 找最近的宿主墙
-        host_wall = None
-        min_d = float('inf')
-        for w in walls:
-            wcx, wcy = w['center']
-            d = np.sqrt((cx - wcx)**2 + (cy - wcy)**2)
-            if d < min_d and d < max_dist + w['length'] / 2:
-                min_d = d
-                host_wall = w['id']
-        
-        openings.append({
-            'id': i,
-            'type': 'window' if class_id == 2 else 'door',
-            'bbox': (x_min, y_min, x_max, y_max),
-            'center': (cx, cy),
-            'width': max(width, height),
-            'height': min(width, height),
-            'host_wall_id': host_wall,
-        })
-    
+        x, y, u, v = cols.start, rows.start, cols.stop, rows.stop
+        w, h = u-x, v-y
+        host, best = None, max_dist**2
+        for wall in walls:
+            a, b, c, d = wall["bbox"]
+            dist = max(0, a-u, x-c-1)**2 + max(0, b-v, y-d-1)**2
+            if dist < best:
+                host, best = wall["id"], dist
+        openings.append(dict(id=i, type="window" if class_id == 2 else "door",
+                             bbox=(x, y, u-1, v-1), center=((x+u)/2, (y+v)/2),
+                             width=max(w, h), height=min(w, h), vertical=h > w,
+                             host_wall_id=host))
     return openings
 
 
+def compute_geometry(mask, scale=1.0):
+    """从mask提取矢量化几何"""
+    walls = extract_wall_segments(mask)
+    groups = {"walls": walls, "windows": extract_openings(mask, 2, walls),
+              "doors": extract_openings(mask, 3, walls)}
+    result = {}
+    for name, items in groups.items():
+        result[name] = []
+        for item in items:
+            x, y, xmax, ymax = item["bbox"]
+            x, y, u, v = (float(d)*scale for d in (x, y, xmax+1, ymax+1))
+            entry = dict(id=item["id"], pts=[[x,y],[u,y],[u,v],[x,v]],
+                         area=(u-x)*(v-y), bbox=[x,y,u-x,v-y])
+            if name != "walls":
+                entry["width"] = item["width"] * scale
+            result[name].append(entry)
+    return result
+
+
+def resolve_doors(mask, walls, door_state=None):
+    """Explicit component ID -> door, passage or unknown. Omission keeps v1.0 semantics."""
+    candidates = extract_openings(mask, 3, walls)
+    if door_state is None:
+        return candidates, [], []
+    valid_ids = {d["id"] for d in candidates}
+    if set(door_state) - valid_ids or set(door_state.values()) - {"door", "passage", "unknown"}:
+        raise ValueError("Invalid opening ID or state")
+    doors, passages, pending = [], [], []
+    for op in candidates:
+        state = door_state.get(op["id"], "unknown")
+        if state == "door":
+            doors.append(op)
+        else:
+            (passages if state == "passage" else pending).append(op["id"])
+    return doors, passages, pending
+
+
 def extract_rooms(mask, min_area=500):
-    """从背景区域提取房间多边形"""
+    """Ignore every exterior component connected to an image edge."""
     from scipy import ndimage
-    
-    # 房间 = 被墙围合的背景区域（排除最大的外部背景）
-    bg_mask = (mask == 0).astype(np.uint8)
-    labeled, n_features = ndimage.label(bg_mask)
-    
-    # 找到最大连通域（外部背景），排除它
-    sizes = ndimage.sum(bg_mask, labeled, range(1, n_features + 1))
-    if len(sizes) == 0:
-        return []
-    
-    max_label = np.argmax(sizes) + 1
-    
+    labels, _ = ndimage.label(mask == 0)
+    edge = set(np.r_[labels[0], labels[-1], labels[:, 0], labels[:, -1]])
+    sizes = np.bincount(labels.ravel())
     rooms = []
-    room_id = 0
-    for i in range(1, n_features + 1):
-        if i == max_label:
+    for i, (rows, cols) in enumerate(ndimage.find_objects(labels), start=1):
+        if i in edge or sizes[i] < min_area:
             continue
-        component = (labeled == i)
-        area = component.sum()
-        if area < min_area:
-            continue
-        
-        rows = np.where(component.any(axis=1))[0]
-        cols = np.where(component.any(axis=0))[0]
-        y_min, y_max = rows[0], rows[-1]
-        x_min, x_max = cols[0], cols[-1]
-        
-        room_id += 1
-        rooms.append({
-            'id': room_id,
-            'bbox': (x_min, y_min, x_max, y_max),
-            'center': ((x_min+x_max)/2, (y_min+y_max)/2),
-            'area_px': int(area),
-            'width': x_max - x_min + 1,
-            'height': y_max - y_min + 1,
-        })
-    
+        x, y, u, v = cols.start, rows.start, cols.stop, rows.stop
+        rooms.append(dict(id=len(rooms)+1, bbox=(x, y, u-1, v-1),
+                          center=((x+u)/2, (y+v)/2), area_px=int(sizes[i]),
+                          width=u-x, height=v-y))
     return rooms
 
 
@@ -164,27 +124,9 @@ def extract_rooms(mask, min_area=500):
 # ============================================================
 
 def _guid():
-    """生成IFC全局唯一ID（22字符base64）"""
-    raw = uuid.uuid4().bytes
-    chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$'
-    result = []
-    for i in range(0, 16, 3):
-        if i + 2 < 16:
-            n = (raw[i] << 16) + (raw[i+1] << 8) + raw[i+2]
-            for _ in range(4):
-                result.append(chars[n % 64])
-                n //= 64
-        elif i + 1 < 16:
-            n = (raw[i] << 8) + raw[i+1]
-            for _ in range(3):
-                result.append(chars[n % 64])
-                n //= 64
-        else:
-            n = raw[i]
-            for _ in range(2):
-                result.append(chars[n % 64])
-                n //= 64
-    return ''.join(result[:22])
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
+    value = uuid.uuid4().int
+    return "".join(chars[(value >> shift) & 63] for shift in range(126, -1, -6))
 
 
 def generate_ifc(walls, windows, doors, rooms, 
@@ -203,6 +145,8 @@ def generate_ifc(walls, windows, doors, rooms,
         wall_height: 墙高(m)
         output_path: 输出IFC文件路径
     """
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("scale must be finite and positive")
     now = datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
     
     lines = []
@@ -231,7 +175,7 @@ def generate_ifc(walls, windows, doors, rooms,
     oid = next_id(); add(f"#{oid}=IFCORGANIZATION($,'AutoBIM',$,$,$);")
     poid = next_id(); add(f"#{poid}=IFCPERSONANDORGANIZATION(#{pid},#{oid},$);")
     appid = next_id(); add(f"#{appid}=IFCAPPLICATION(#{oid},'1.0','FloorPlan2BIM','FP2BIM');")
-    ownerid = next_id(); add(f"#{ownerid}=IFCOWNERHISTORY(#{poid},#{appid},$,.NOCHANGE.,$,#{poid},#{appid},0);")
+    ownerid = next_id(); add(f"#{ownerid}=IFCOWNERHISTORY(#{poid},#{appid},$,.ADDED.,$,$,$,0);")
     
     # Units
     uid1 = next_id(); add(f"#{uid1}=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);")
@@ -273,7 +217,7 @@ def generate_ifc(walls, windows, doors, rooms,
         cx_m = w['center'][0] * scale
         cy_m = w['center'][1] * scale
         length_m = w['length'] * scale
-        thick_m = max(w['thickness'] * scale, 0.1)  # 最小10cm
+        thick_m = w['thickness'] * scale
         
         # 墙体位置
         wp = next_id(); add(f"#{wp}=IFCCARTESIANPOINT(({cx_m:.4f},{cy_m:.4f},0.));")
@@ -283,7 +227,7 @@ def generate_ifc(walls, windows, doors, rooms,
         else:
             wd = next_id(); add(f"#{wd}=IFCDIRECTION((0.,1.,0.));")
         
-        wa2d = next_id(); add(f"#{wa2d}=IFCAXIS2PLACEMENT3D(#{wp},$,#{wd});")
+        wa2d = next_id(); add(f"#{wa2d}=IFCAXIS2PLACEMENT3D(#{wp},#{dir_z},#{wd});")
         wlp = next_id(); add(f"#{wlp}=IFCLOCALPLACEMENT(#{sty_place},#{wa2d});")
         
         # 挤出体（矩形截面 × 墙高）
@@ -301,7 +245,7 @@ def generate_ifc(walls, windows, doors, rooms,
         prod_shape = next_id(); add(f"#{prod_shape}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape_rep}));")
         
         wid = next_id()
-        add(f"#{wid}=IFCWALLSTANDARDCASE('{_guid()}',#{ownerid},'Wall_{w['id']}',$,$,#{wlp},#{prod_shape},$);")
+        add(f"#{wid}=IFCWALL('{_guid()}',#{ownerid},'Wall_{w['id']}',$,$,#{wlp},#{prod_shape},$);")
         wall_ids.append(wid)
     
     # === 门窗 ===
@@ -312,17 +256,19 @@ def generate_ifc(walls, windows, doors, rooms,
         cx_m = op['center'][0] * scale
         cy_m = op['center'][1] * scale
         
-        op_p = next_id(); add(f"#{op_p}=IFCCARTESIANPOINT(({cx_m:.4f},{cy_m:.4f},0.));")
-        oa2d = next_id(); add(f"#{oa2d}=IFCAXIS2PLACEMENT3D(#{op_p},$,$);")
+        sill_h = 0.9 if op["type"] == "window" else 0.0
+        op_height = 1.5 if op["type"] == "window" else 2.1
+        op_p = next_id(); add(f"#{op_p}=IFCCARTESIANPOINT(({cx_m:.4f},{cy_m:.4f},{sill_h:.4f}));")
+        axis = dir_x
+        if op.get("vertical"):
+            axis = next_id(); add(f"#{axis}=IFCDIRECTION((0.,1.,0.));")
+        oa2d = next_id(); add(f"#{oa2d}=IFCAXIS2PLACEMENT3D(#{op_p},#{dir_z},#{axis});")
         olp = next_id(); add(f"#{olp}=IFCLOCALPLACEMENT(#{sty_place},#{oa2d});")
-        
-        sill_h = 0.9 if op['type'] == 'window' else 0.0
-        op_height = 1.5 if op['type'] == 'window' else 2.1
-        
-        orp1 = next_id(); add(f"#{orp1}=IFCCARTESIANPOINT(({-width_m/2:.4f},0.));")
-        orp2 = next_id(); add(f"#{orp2}=IFCCARTESIANPOINT(({width_m/2:.4f},0.));")
-        orp3 = next_id(); add(f"#{orp3}=IFCCARTESIANPOINT(({width_m/2:.4f},{op_height:.4f}));")
-        orp4 = next_id(); add(f"#{orp4}=IFCCARTESIANPOINT(({-width_m/2:.4f},{op_height:.4f}));")
+
+        orp1 = next_id(); add(f"#{orp1}=IFCCARTESIANPOINT(({-width_m/2:.4f},{-op_h/2:.4f}));")
+        orp2 = next_id(); add(f"#{orp2}=IFCCARTESIANPOINT(({width_m/2:.4f},{-op_h/2:.4f}));")
+        orp3 = next_id(); add(f"#{orp3}=IFCCARTESIANPOINT(({width_m/2:.4f},{op_h/2:.4f}));")
+        orp4 = next_id(); add(f"#{orp4}=IFCCARTESIANPOINT(({-width_m/2:.4f},{op_h/2:.4f}));")
         opoly = next_id(); add(f"#{opoly}=IFCPOLYLINE((#{orp1},#{orp2},#{orp3},#{orp4},#{orp1}));")
         oprofile = next_id(); add(f"#{oprofile}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#{opoly});")
         
@@ -390,7 +336,7 @@ def generate_ifc(walls, windows, doors, rooms,
 # ============================================================
 
 def mask_to_ifc(mask, output_path='output.ifc', scale=0.01, 
-                floor_height=3.0, wall_height=2.8):
+                floor_height=3.0, wall_height=2.8, *, door_state=None):
     """
     端到端：分割mask → IFC文件
     
@@ -404,6 +350,8 @@ def mask_to_ifc(mask, output_path='output.ifc', scale=0.01,
     Returns:
         dict 统计信息
     """
+    if not isinstance(mask, np.ndarray) or mask.ndim != 2 or not mask.size or not np.isin(mask, [0, 1, 2, 3]).all():
+        raise ValueError("Expected a nonempty H x W mask with class IDs 0..3")
     print(f"[Stage 3] Extracting geometry from mask {mask.shape}...")
     
     walls = extract_wall_segments(mask)
@@ -412,7 +360,7 @@ def mask_to_ifc(mask, output_path='output.ifc', scale=0.01,
     windows = extract_openings(mask, 2, walls)
     print(f"  Windows: {len(windows)}")
     
-    doors = extract_openings(mask, 3, walls)
+    doors, passages, pending = resolve_doors(mask, walls, door_state)
     print(f"  Doors: {len(doors)}")
     
     rooms = extract_rooms(mask)
@@ -422,6 +370,8 @@ def mask_to_ifc(mask, output_path='output.ifc', scale=0.01,
                           scale=scale, floor_height=floor_height,
                           wall_height=wall_height, output_path=output_path)
     
+    result.update(passage_ids=passages, pending_door_ids=pending,
+                  door_source="legacy_class_3" if door_state is None else "explicit")
     print(f"  IFC saved: {output_path} ({result['n_entities']} entities)")
     return result
 

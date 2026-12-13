@@ -7,7 +7,8 @@
 data/cubicasa5k/
 label_tool/samples.json
 *.npy
-!community_annotations/annotations/*.npy
+community_annotations/annotations/
+community_annotations/images/
 
 # Output
 output*/
@@ -44,3 +45,24 @@ label_tool/*.png
 
 # Jianguoyun paths (local only)
 D:/
+
+# Local-only data and settings
+.env
+.env.*
+!.env.example
+config.json
+dmit_ssh/
+*.safetensors
+*.onnx.data
+*.sqlite*
+*.db-*
+*.npz
+*.pem
+*.key
+*.zip
+models/
+.pytest_cache/
+.venv/
+benchmark-output/
+label_tool/data/
+examples-generated/

@@ -6,17 +6,42 @@ BIM 户型图语义分割 - ONNX 部署版
 模型: M2_UNet_ResNet34_DA (mIoU = 0.787)
 """
 
-import os
+from importlib.util import find_spec
 import numpy as np
 import cv2
 from pathlib import Path
 
-try:
-    import onnxruntime as ort
-    HAS_ONNX = True
-except ImportError:
-    HAS_ONNX = False
-    print("[WARN] onnxruntime not installed. Run: pip install onnxruntime")
+HAS_ONNX = find_spec("onnxruntime") is not None
+
+
+def filter_annotation_overlap(result, labels, stats, wall_probability, annotation_mask,
+                              source_bgr=None):
+    """Remove annotation artifacts without discarding their connected walls."""
+    if annotation_mask is None:
+        return
+    annotated = annotation_mask > 0
+    if not annotated.any():
+        return
+
+    overlap_counts = np.bincount(labels[annotated], minlength=len(stats))
+    affected = overlap_counts > 0.3 * stats[:, cv2.CC_STAT_AREA]
+    affected[0] = False
+    if not affected.any():
+        return
+    candidate = affected[labels] & (result == 1)
+    remove = annotated & (wall_probability <= 0.5)
+
+    if source_bgr is not None:
+        # On a black canvas, restored predictions can extend into empty space.
+        # Keep a small neighborhood around visible strokes, including faint CAD ink.
+        black = cv2.inRange(source_bgr, (0, 0, 0), (24, 24, 24))
+        if cv2.countNonZero(black) > black.size // 2:
+            radius = max(1, round(min(black.shape) / 512))
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+            empty = cv2.erode(black, kernel)
+            remove |= empty != 0
+
+    result[candidate & remove] = 0
 
 
 class FloorplanSegmenterONNX:
@@ -33,10 +58,14 @@ class FloorplanSegmenterONNX:
         if not HAS_ONNX:
             raise ImportError("onnxruntime is required. Install: pip install onnxruntime")
 
-        if model_path is None:
-            model_path = str(Path(__file__).parent / "M2_DA_best.onnx")
+        import onnxruntime as ort
 
-        providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+        if model_path is None:
+            model_path = Path(__file__).resolve().parents[1] / "models" / "M2-DA.onnx"
+            if not model_path.exists():
+                model_path = Path(__file__).parent / "M2_DA_best.onnx"
+
+        providers = [p for p in ('CUDAExecutionProvider', 'CPUExecutionProvider') if p in ort.get_available_providers()]
         self.session = ort.InferenceSession(str(model_path), providers=providers)
         self.input_name = self.session.get_inputs()[0].name
         self.img_size = 512
@@ -114,7 +143,7 @@ class FloorplanSegmenterONNX:
 
     # ============ 后处理 ============
 
-    def postprocess_mask(self, pred, probs, img_shape, annotation_mask=None):
+    def postprocess_mask(self, pred, probs, img_shape, annotation_mask=None, *, source_bgr=None):
         """去噪、去假墙、门窗增强"""
         h, w = img_shape[:2]
         result = pred.copy()
@@ -144,12 +173,10 @@ class FloorplanSegmenterONNX:
                 should_remove = True
             if aspect > 15 and compactness < 0.1:
                 should_remove = True
-            if annotation_mask is not None:
-                annot_overlap = (comp_mask & (annotation_mask > 0)).sum() / max(comp_mask.sum(), 1)
-                if annot_overlap > 0.3:
-                    should_remove = True
             if should_remove:
                 result[comp_mask] = 0
+
+        filter_annotation_overlap(result, labels, stats, probs[1], annotation_mask, source_bgr)
 
         # 门窗概率增强
         window_boost = (probs[2] > 0.15) & (result == 0)
@@ -187,7 +214,7 @@ class FloorplanSegmenterONNX:
         pred_raw, probs = self._run_inference(model_input)
 
         if use_preprocessing:
-            pred_final = self.postprocess_mask(pred_raw, probs, orig_bgr.shape, annot_mask)
+            pred_final = self.postprocess_mask(pred_raw, probs, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         else:
             pred_final = pred_raw
 
@@ -231,27 +258,8 @@ class FloorplanSegmenterONNX:
         return stats
 
     def _extract_geometry(self, mask, scale=1.0):
-        result = {"walls": [], "windows": [], "doors": []}
-        class_map = {1: "walls", 2: "windows", 3: "doors"}
-        for cls_id, key in class_map.items():
-            cls_mask = (mask == cls_id).astype(np.uint8) * 255
-            kernel = np.ones((3, 3), np.uint8)
-            cls_mask = cv2.morphologyEx(cls_mask, cv2.MORPH_CLOSE, kernel)
-            contours, _ = cv2.findContours(cls_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            for cnt in contours:
-                area = cv2.contourArea(cnt)
-                if area < 50:
-                    continue
-                epsilon = 0.02 * cv2.arcLength(cnt, True)
-                approx = cv2.approxPolyDP(cnt, epsilon, True)
-                pts = [[float(p[0][0]) * scale, float(p[0][1]) * scale] for p in approx]
-                x, y, bw, bh = cv2.boundingRect(cnt)
-                result[key].append({
-                    "pts": pts,
-                    "area": float(area) * scale * scale,
-                    "bbox": [float(x)*scale, float(y)*scale, float(bw)*scale, float(bh)*scale],
-                })
-        return result
+        from mask_to_ifc import compute_geometry
+        return compute_geometry(mask, scale)
 
 
 # ============ 与现有 web_server.py 集成的工厂函数 ============

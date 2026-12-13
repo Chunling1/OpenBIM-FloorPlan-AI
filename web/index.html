@@ -5,9 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>OpenBIM FloorPlan AI - Semantic Segmentation</title>
     <meta name="description" content="AI-powered building floor plan semantic segmentation system. Open source solution for architecture.">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/openbim/static/style.css">
+    <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
     <!-- 背景粒子 -->
@@ -29,9 +27,10 @@
         <div class="nav-info">
             <div class="model-badge" id="modelBadge">
                 <span class="dot green"></span>
-                <span>M2 DA · mIoU 0.787</span>
+                <span>v1.5.1 · 本地推理</span>
             </div>
-            <a href="#" class="github-btn" target="_blank" rel="noopener noreferrer">
+            <a class="github-btn" href="/energy">能耗估算</a>
+            <a href="https://github.com/Chunling1/OpenBIM-FloorPlan-AI" class="github-btn" target="_blank" rel="noopener noreferrer">
                 <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
                     <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path>
                 </svg>
@@ -57,13 +56,29 @@
                     </div>
                     <p class="upload-title">Drop floor plan here</p>
                     <p class="upload-sub">拖拽图纸到此处或点击上传</p>
-                    <p class="upload-hint">Format: JPG / PNG / BMP / PDF</p>
+                    <p class="upload-hint">Format: JPG / PNG / BMP</p>
                     <input type="file" id="fileInput" accept="image/*" hidden>
                 </div>
                 <!-- 预览缩略图 -->
                 <div class="preview-thumb" id="previewThumb" style="display:none">
                     <img id="previewImg" alt="preview">
                     <button class="btn-clear" id="btnClear" title="清除">✕</button>
+                </div>
+            </div>
+
+            <div class="panel">
+                <h3 class="panel-title">Inference / 本地推理</h3>
+                <div style="display:grid;gap:10px;font-size:13px">
+                    <select id="modelChoice" aria-label="模型" style="padding:9px;color:inherit;background:#182233;border:1px solid #455568;border-radius:8px">
+                        <option value="M2-DA">M2-DA · ResNet34 · 512</option>
+                        <option value="D">D · ResNet34 · 512</option>
+                        <option value="E">E · ConvNeXt-Tiny · 768</option>
+                    </select>
+                    <select id="backendChoice" aria-label="推理设备与精度" style="padding:9px;color:inherit;background:#182233;border:1px solid #455568;border-radius:8px">
+                    </select>
+                    <label><input type="checkbox" id="slideChoice"> 大图滑窗融合（长边超过 1024 px）</label>
+                    <div id="auxLinks" style="display:flex;gap:12px"></div>
+                    <div id="auxInfo" aria-live="polite" style="line-height:1.6"></div>
                 </div>
             </div>
 
@@ -76,7 +91,7 @@
                         <span class="radio-dot"></span>
                         <div>
                             <span class="radio-label">Auto Enhancement 智能增强</span>
-                            <span class="radio-desc">Color denoise & CAD inversion 去标注黑底反转</span>
+                            <span class="radio-desc">M2-DA 黑底图去标注反色，D/E 保留原图</span>
                         </div>
                     </label>
                     <label class="radio-item" data-value="none">
@@ -135,7 +150,7 @@
                     <div class="spinner-ring"></div>
                     <div class="spinner-ring inner"></div>
                 </div>
-                <p class="loading-text">UNet+ResNet34 is inferencing...</p>
+                <p class="loading-text">正在本机识别图纸…</p>
                 <p class="loading-sub" id="loadingTimer">0.0s</p>
             </div>
 
@@ -186,9 +201,10 @@
 
     <!-- 底部信息 -->
     <footer class="footer-bar">
-        <span>Powered by OpenBIM Foundation | Model: UNet+ResNet34 (Domain Adapted) | Dataset: CubiCasa5K | Open Source MIT License</span>
+        <span>OpenBIM FloorPlan AI v1.5.1 · 本地识别 · 模型输出需人工核验</span>
     </footer>
 
-    <script src="/openbim/static/app.js"></script>
+    <script src="/static/runtime.js"></script>
+    <script src="/static/app.js"></script>
 </body>
 </html>

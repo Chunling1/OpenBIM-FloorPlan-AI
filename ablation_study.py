@@ -191,7 +191,7 @@ def ablation_postprocessing():
         pred_c, probs_c = predict_with_probs(model, preprocessed_rgb, device)
         
         # D: C + 后处理
-        pred_d = postprocess_mask(pred_c, probs_c, orig_bgr.shape, annot_mask)
+        pred_d = postprocess_mask(pred_c, probs_c, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         
         def pixel_stats(pred):
             return {

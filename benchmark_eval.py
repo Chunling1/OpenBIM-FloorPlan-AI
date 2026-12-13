@@ -25,6 +25,8 @@ import torch.nn as nn
 import segmentation_models_pytorch as smp
 import albumentations as A
 
+from deploy.floorplan_onnx import filter_annotation_overlap
+
 # ────────────────────────────────────────────
 BASE_DIR  = Path(__file__).parent
 DATA_DIR  = BASE_DIR / "data" / "cubicasa5k"
@@ -133,7 +135,7 @@ def remove_annotations(img_bgr):
     result = img_bgr.copy(); result[mask > 0] = 0
     return result, mask
 
-def postprocess_mask(pred, probs, img_shape, annot_mask=None):
+def postprocess_mask(pred, probs, img_shape, annot_mask=None, *, source_bgr=None):
     """边缘假墙过滤 + 门窗增强"""
     h, w = img_shape[:2]
     result = pred.copy()
@@ -155,10 +157,9 @@ def postprocess_mask(pred, probs, img_shape, annot_mask=None):
         rm = False
         if edge_ratio > 0.7 and area < (h * w * 0.01): rm = True
         if aspect > 15 and compact < 0.1: rm = True
-        if annot_mask is not None:
-            if (comp & (annot_mask > 0)).sum() / max(comp.sum(), 1) > 0.3: rm = True
         if rm: result[comp] = 0
 
+    filter_annotation_overlap(result, labels, stats, probs[1], annot_mask, source_bgr)
     result[(probs[2] > 0.15) & (result == 0)] = 2
     result[(probs[3] > 0.12) & (result == 0)] = 3
     return result
@@ -195,7 +196,7 @@ def predict_one(model, img_rgb, img_size, device,
     pred = probs_full.argmax(axis=0).astype(np.uint8)
 
     if use_postproc:
-        pred = postprocess_mask(pred, probs_full, img_rgb.shape, annot_mask)
+        pred = postprocess_mask(pred, probs_full, img_rgb.shape, annot_mask, source_bgr=img_bgr)
 
     return pred
 

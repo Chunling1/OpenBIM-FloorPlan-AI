@@ -4,9 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>OpenBIM FloorPlan AI & 能耗计算平台</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         :root {
             --primary: #3498db;
@@ -632,8 +629,11 @@
             </div>
             <button class="btn btn-secondary" onclick="openHistoryDrawer()" style="padding: 6px 16px; height: 34px; font-size: 13px; border: 1px solid var(--border);">📂 历史报告</button>
             <div class="status-badge">
-                <span class="status-dot"></span>
-                <span>M2 DA AI 语义模型就绪 (mIoU 0.787)</span>
+                <span id="energyRuntime" aria-live="polite" style="white-space:nowrap">检测中</span>
+                <select class="form-control" id="energyModel" aria-label="模型">
+                    <option>M2-DA</option><option>D</option><option>E</option>
+                </select>
+                <label><input type="checkbox" id="energySlide"> 滑窗</label>
             </div>
         </div>
     </header>
@@ -668,7 +668,7 @@
             </div>
             <div class="step-item" onclick="gotoStep(4)">
                 <div class="step-node">4</div>
-                <div class="step-label">能效测评报告</div>
+                <div class="step-label">能耗估算报告</div>
             </div>
         </div>
 
@@ -676,14 +676,16 @@
         <section id="step1-card" class="view-card active">
             <h2 class="section-title">平面图 AI 构件分割</h2>
             <p style="color: var(--text-muted); margin-bottom: 20px; font-size: 14px;">
-                上传您的建筑平面图纸（支持 PNG、JPG、BMP 及 PDF 格式）。AI 自动识别墙体、门和窗户的几何轮廓并自动提取空间物理属性。
+                上传您的建筑平面图纸（支持 PNG、JPG、BMP 格式）。本页按度日数估算，尚未区分内外墙。请核实比例尺、面积与围护结构参数。
             </p>
 
+            <label for="energyBackend">推理设备与精度</label>
+            <select id="energyBackend" class="form-control" style="max-width:290px;margin:0 0 16px 8px"></select>
             <div class="upload-wrapper" id="uploadWrapper">
                 <div class="upload-icon-large">☁️</div>
                 <div class="upload-text">点击或拖拽文件到这里上传</div>
                 <div class="upload-sub">支持常见建筑图纸格式，包含黑底CAD、白色底稿或扫描图</div>
-                <input type="file" id="rasterFileInput" class="file-input" accept="image/*,application/pdf">
+                <input type="file" id="rasterFileInput" class="file-input" accept="image/*">
             </div>
 
             <div id="aiRecognitionResults" class="hidden">
@@ -712,7 +714,7 @@
                 <!-- 建筑几何 -->
                 <div class="col-6">
                     <div class="param-group-card">
-                        <div class="param-group-title">基础几何信息 (AI 已根据图纸自动估算)</div>
+                        <div class="param-group-title">基础几何信息（面积和比例尺需手动核实，窗高暂按 1.5 m）</div>
                         <div class="form-group">
                             <label class="form-label" for="param-floor-area">单层建筑面积 (m²)</label>
                             <input type="number" id="param-floor-area" class="form-control" value="120" step="0.1">
@@ -722,11 +724,11 @@
                             <input type="number" id="param-scale" class="form-control" value="0.05" step="0.001" oninput="updatePhysicalLengths()">
                         </div>
                         <div class="form-group">
-                            <label class="form-label" for="param-wall-length">估算外墙总长度 (米)</label>
+                            <label class="form-label" for="param-wall-length">墙中线估长（含内墙） (米)</label>
                             <input type="number" id="param-wall-length" class="form-control" value="0" step="0.1" readonly>
                         </div>
                         <div class="form-group">
-                            <label class="form-label" for="param-window-length">估算外窗总宽度 (米)</label>
+                            <label class="form-label" for="param-window-length">窗洞总宽度（含内窗） (米)</label>
                             <input type="number" id="param-window-length" class="form-control" value="0" step="0.1" readonly>
                         </div>
                         <div class="form-group">
@@ -879,9 +881,9 @@
             </div>
         </section>
 
-        <!-- 步骤 4：能效测评报告 -->
+        <!-- 步骤 4：能耗估算报告 -->
         <section id="step4-card" class="view-card">
-            <h2 class="section-title">建筑能效测评报告</h2>
+            <h2 class="section-title">建筑能耗估算报告</h2>
             
             <div class="result-container">
                 <!-- 左侧：主要能耗看板 -->
@@ -925,13 +927,13 @@
 
                 <div class="result-sidebar">
                     <div class="metric-card" style="padding: 10px;">
-                        <span class="metric-unit">设计能效等级</span>
+                        <span class="metric-unit">示例能耗分档</span>
                         <div class="rating-badge-large rating-C" id="rating-badge">
                             <span class="rating-char" id="rating-val">C</span>
                             <span class="rating-lbl" id="rating-label">节能</span>
                         </div>
                         <p id="rating-desc" style="font-size: 13px; color: var(--text-muted); line-height: 1.4;">
-                            满足公共建筑节能设计标准基本要求。
+                            仅用于参数敏感性分析。
                         </p>
                     </div>
 
@@ -943,11 +945,11 @@
                                 <span id="res-geo-floor" style="font-weight:600">-- m²</span>
                             </div>
                             <div style="display:flex; justify-content:space-between;">
-                                <span style="color:var(--text-muted)">外墙表面积:</span>
+                                <span style="color:var(--text-muted)">墙体估算面积:</span>
                                 <span id="res-geo-wall" style="font-weight:600">-- m²</span>
                             </div>
                             <div style="display:flex; justify-content:space-between;">
-                                <span style="color:var(--text-muted)">外窗表面积:</span>
+                                <span style="color:var(--text-muted)">窗洞估算面积:</span>
                                 <span id="res-geo-win" style="font-weight:600">-- m²</span>
                             </div>
                             <div style="display:flex; justify-content:space-between;">
@@ -976,11 +978,14 @@
         <div class="loader-text" id="loaderText">正在分析图纸空间属性...</div>
     </div>
 
+    <script src="/static/runtime.js"></script>
     <script>
+        const runtime = runtimePicker(document.getElementById('energyBackend'),
+            document.getElementById('energyModel'), document.getElementById('energyRuntime'));
         let currentStep = 1;
         let reportNumber = '';
         let aiResultData = null;
-        let chartInstance = null;
+
 
         // 初始化
         document.addEventListener('DOMContentLoaded', () => {
@@ -1015,8 +1020,8 @@
             const wall_px = aiResultData.pixel_lengths.wall_px || 0;
             const win_px = aiResultData.pixel_lengths.window_px || 0;
             
-            document.getElementById('param-wall-length').value = (wall_px * scale).toFixed(1);
-            document.getElementById('param-window-length').value = (win_px * scale).toFixed(1);
+            document.getElementById('param-wall-length').value = (wall_px * scale).toFixed(3);
+            document.getElementById('param-window-length').value = (win_px * scale).toFixed(3);
         }
 
         // 步骤导航逻辑
@@ -1088,8 +1093,11 @@
         // 发送文件到后台进行 AI 构件分割
         async function handleFile(file) {
             const fd = new FormData();
+            runtime.append(fd);
             fd.append('raster_file', file);
             fd.append('preprocessing', 'auto');
+            fd.append('model', document.getElementById('energyModel').value);
+            fd.append('slide', document.getElementById('energySlide').checked);
             
             const repNumInput = document.getElementById('current-report-number').value.trim();
             if (repNumInput) {
@@ -1097,7 +1105,7 @@
             }
             fd.append('report_number', reportNumber);
             
-            showLoader("ONNX 引擎正在提取空间构件 (红墙/蓝窗/绿门)...");
+            showLoader("本机正在提取空间构件 (红墙/蓝窗/绿门)...");
 
             try {
                 const response = await fetch('/energy/ai_recognize', {
@@ -1109,6 +1117,7 @@
                     throw new Error(data.error);
                 }
 
+                runtime.show(data.inference);
                 aiResultData = data;
                 
                 document.getElementById('imgOriginal').src = 'data:image/jpeg;base64,' + data.images.original;
@@ -1119,7 +1128,7 @@
                 const scale = 0.05;
                 document.getElementById('param-scale').value = scale;
                 
-                const defaultFloorArea = Math.round(total_pixels * (scale ** 2) * 0.3);
+                const defaultFloorArea = Math.max(1, Math.round(total_pixels * (scale ** 2) * 0.3));
                 document.getElementById('param-floor-area').value = defaultFloorArea;
 
                 updatePhysicalLengths();
@@ -1215,14 +1224,8 @@
             document.getElementById('rating-val').innerText = data.summary.rating;
             document.getElementById('rating-label').innerText = data.summary.rating_label;
 
-            const descriptions = {
-                'A': '超低能耗建筑。能效极佳，达到国际领先水平。',
-                'B': '低能耗建筑。采用高标准围护与高效率机电设备。',
-                'C': '国家节能标准水平。符合 GB 50189-2015 节能基本限制。',
-                'D': '一般水准。能耗适中，有较大节能升级空间。',
-                'E': '高能耗建筑。建议优化围护结构材料或升级高效热泵/空调。'
-            };
-            document.getElementById('rating-desc').innerText = descriptions[data.summary.rating] || '';
+            document.getElementById('rating-desc').innerText =
+                '分档采用示例阈值，含内墙和内窗，仅用于比较输入参数的变化，不能用于节能合规判定。';
 
             document.getElementById('res-geo-floor').innerText = data.geometry_used.total_area_m2 + ' m²';
             document.getElementById('res-geo-wall').innerText = data.geometry_used.wall_area_m2 + ' m²';
@@ -1263,36 +1266,26 @@
                 tbody.appendChild(tr);
             });
 
-            if (chartInstance) {
-                chartInstance.destroy();
-            }
-
-            const ctx = document.getElementById('energyBreakdownChart').getContext('2d');
-            chartInstance = new Chart(ctx, {
-                type: 'doughnut',
-                data: {
-                    labels: chartLabels,
-                    datasets: [{
-                        data: chartData,
-                        backgroundColor: chartColors,
-                        borderWidth: 0
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: {
-                            position: 'right',
-                            labels: {
-                                color: '#a4b0be',
-                                font: { size: 12, family: 'Outfit, Noto Sans SC' }
-                            }
-                        }
-                    },
-                    cutout: '65%'
-                }
+            const el = document.getElementById('energyBreakdownChart');
+            const ctx = el.getContext('2d');
+            el.width = Math.max(280, el.clientWidth);
+            el.height = 240;
+            const total = chartData.reduce((a, b) => a+b, 0) || 1;
+            const x = el.width / 2;
+            let start = -Math.PI / 2;
+            chartData.forEach((amount, i) => {
+                const end = start + 2 * Math.PI * amount / total;
+                ctx.strokeStyle = chartColors[i];
+                ctx.lineWidth = 36;
+                ctx.beginPath();
+                ctx.arc(x, 120, 90, start, end);
+                ctx.stroke();
+                start = end;
             });
+            ctx.fillStyle = '#dde5ef';
+            ctx.textAlign = 'center';
+            ctx.font = '16px sans-serif';
+            ctx.fillText(Math.round(total).toLocaleString() + ' kWh', x, 125);
         }
 
         async function openHistoryDrawer() {

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 BIM 户型图语义分割与能耗计算 Web 平台 - 后端服务
-基于 M2_UNet_ResNet34_DA 构件识别引擎 + 物理度日数负荷求解引擎
+基于 OpenBIM v1.5 多模型推理接口 + 物理度日数负荷求解引擎
 """
 
 import os
@@ -16,26 +16,25 @@ from pathlib import Path
 
 import numpy as np
 import cv2
-import torch
+from functools import lru_cache
+from importlib.util import find_spec
 
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
-from inference_api import FloorplanSegmenter
+import predict as inference
+from predict import Predictor, CONFIG, MODELS, model_path, select_runtime
+from mask_to_ifc import compute_geometry, extract_openings
 from energy_calc import calculate_building_energy
 
 # ======== 全局 ========
 BASE_DIR = Path(__file__).parent
 WEB_DIR = BASE_DIR / "web"
-UPLOAD_DIR = BASE_DIR / "uploads"
-UPLOAD_DIR.mkdir(exist_ok=True)
-DB_PATH = BASE_DIR / "energy_reports.db"
+DB_PATH = Path(os.environ.get("OPENBIM_DB") or BASE_DIR / "energy_reports.db")
 
 app = FastAPI(title="BIM Floor Plan Segmentation & Energy Calc Platform")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # 内存几何缓存
 ai_geometry_cache = {}
@@ -63,12 +62,27 @@ def init_db():
     except Exception as e:
         print(f"[-] Database initialization failed: {e}")
 
-init_db()
+@lru_cache(maxsize=1)
+def get_segmenter(model, backend, device, precision):
+    return Predictor(model, backend, device=device, precision=precision)
 
-# 加载模型（全局单例）
-print("[*] Loading M2_DA model...")
-segmenter = FloorplanSegmenter()
-print("[+] Model ready.")
+
+def recognize(image, model, backend, slide, preprocessing, device, precision):
+    try:
+        net = get_segmenter(model, backend, device, precision)
+        result = net.predict(image, preprocessing, slide)
+        if result["info"]["fallback"]:
+            get_segmenter.cache_clear()
+    except (ValueError, FileNotFoundError, ImportError) as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    except RuntimeError as error:
+        if "out of memory" in str(error).lower():
+            return JSONResponse({"error": "显存不足，请选择 CPU 或减小图像尺寸"}, status_code=503)
+        raise
+    result["info"]["auxiliary_pixels"] = {
+        name: int(layer.sum()) for name, layer in result["auxiliary"].items()
+    }
+    return result
 
 
 # ======== 工具函数 ========
@@ -84,9 +98,9 @@ def mask_to_color(mask, alpha_bg=True):
     h, w = mask.shape
     colors = {
         0: (40, 40, 40, 0 if alpha_bg else 255),
-        1: (231, 76, 60, 200),   # wall - 红
-        2: (52, 152, 219, 200),  # window - 蓝
-        3: (46, 204, 113, 200),  # door - 绿
+        1: (60, 76, 231, 200),   # wall - 红
+        2: (219, 152, 52, 200),  # window - 蓝
+        3: (113, 204, 46, 200),  # door - 绿
     }
     result = np.zeros((h, w, 4), dtype=np.uint8)
     for cls_id, color in colors.items():
@@ -94,43 +108,19 @@ def mask_to_color(mask, alpha_bg=True):
     return result
 
 
-def compute_geometry(mask, scale=1.0):
-    """从mask提取矢量化几何"""
-    h, w = mask.shape
-    result = {"walls": [], "windows": [], "doors": []}
-    class_map = {1: "walls", 2: "windows", 3: "doors"}
-
-    for cls_id, key in class_map.items():
-        cls_mask = (mask == cls_id).astype(np.uint8) * 255
-        kernel = np.ones((3, 3), np.uint8)
-        cls_mask = cv2.morphologyEx(cls_mask, cv2.MORPH_CLOSE, kernel)
-        contours, _ = cv2.findContours(cls_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-        for cnt in contours:
-            area = cv2.contourArea(cnt)
-            if area < 50:
-                continue
-            epsilon = 0.02 * cv2.arcLength(cnt, True)
-            approx = cv2.approxPolyDP(cnt, epsilon, True)
-            pts = [[float(p[0][0]) * scale, float(p[0][1]) * scale] for p in approx]
-            x, y, bw, bh = cv2.boundingRect(cnt)
-            result[key].append({
-                "pts": pts,
-                "area": float(area) * scale * scale,
-                "bbox": [float(x)*scale, float(y)*scale, float(bw)*scale, float(bh)*scale],
-            })
-
-    return result
-
-
 def compute_pixel_perimeter(mask, class_id):
-    """计算特定类别像素的总周长/长度"""
-    cls_mask = (mask == class_id).astype(np.uint8) * 255
-    contours, _ = cv2.findContours(cls_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    total_len = 0.0
-    for cnt in contours:
-        total_len += cv2.arcLength(cnt, True)
-    return total_len
+    """Legacy API name. Length is measured once per segment or opening."""
+    if class_id in (2, 3):
+        return sum(op["width"] for op in extract_openings(mask, class_id, []))
+    if class_id != 1:
+        raise ValueError("Unknown component")
+    # A split wall can have many short runs. Use a thinned centreline for length.
+    from skimage.morphology import skeletonize
+    a = skeletonize(mask == 1)
+    axial = (a[1:] & a[:-1]).sum() + (a[:, 1:] & a[:, :-1]).sum()
+    diag = (a[:-1, :-1] & a[1:, 1:] & ~a[:-1, 1:] & ~a[1:, :-1]).sum()
+    diag += (a[1:, :-1] & a[:-1, 1:] & ~a[1:, 1:] & ~a[:-1, :-1]).sum()
+    return float(axial + np.sqrt(2)*diag)
 
 
 def compute_stats(mask):
@@ -155,6 +145,11 @@ def compute_stats(mask):
 async def predict(
     file: UploadFile = File(...),
     preprocessing: str = Form("auto"),
+    model: str = Form(CONFIG["default"]),
+    backend: str = Form("auto"),
+    device: str = Form("auto"),
+    precision: str = Form("fp32"),
+    slide: bool = Form(False),
 ):
     """
     平面图语义分割推理
@@ -168,9 +163,9 @@ async def predict(
             return JSONResponse({"error": "无法解码图片"}, status_code=400)
 
         h, w = img_bgr.shape[:2]
-        use_preprocessing = preprocessing != "none"
-
-        result = segmenter.predict(img_bgr, use_preprocessing=use_preprocessing)
+        result = recognize(img_bgr, model, backend, slide, preprocessing, device, precision)
+        if isinstance(result, JSONResponse):
+            return result
         mask = result["mask"]
         overlay = result["overlay"]
 
@@ -192,11 +187,14 @@ async def predict(
 
         return JSONResponse({
             "success": True,
+            "inference": result["info"],
             "elapsed_sec": elapsed,
             "image_size": [w, h],
             "stats": stats,
             "geometry_summary": geo_summary,
             "geometry": geometry,
+            "auxiliary": {name: cv2_to_base64(layer.astype(np.uint8) * 255)
+                          for name, layer in result["auxiliary"].items()},
             "images": {
                 "original": orig_b64,
                 "overlay": overlay_b64,
@@ -215,6 +213,11 @@ async def predict(
 async def energy_ai_recognize(
     raster_file: UploadFile = File(...),
     preprocessing: str = Form("auto"),
+    model: str = Form(CONFIG["default"]),
+    backend: str = Form("auto"),
+    device: str = Form("auto"),
+    precision: str = Form("fp32"),
+    slide: bool = Form(False),
     report_number: str = Form(""),
 ):
     """
@@ -228,9 +231,9 @@ async def energy_ai_recognize(
             return JSONResponse({"error": "图片解码失败"}, status_code=400)
 
         h, w = img_bgr.shape[:2]
-        use_preprocessing = preprocessing != "none"
-
-        result = segmenter.predict(img_bgr, use_preprocessing=use_preprocessing)
+        result = recognize(img_bgr, model, backend, slide, preprocessing, device, precision)
+        if isinstance(result, JSONResponse):
+            return result
         mask = result["mask"]
         overlay = result["overlay"]
 
@@ -245,6 +248,7 @@ async def energy_ai_recognize(
 
         # 缓存几何结果
         cache_data = {
+            "inference": result["info"],
             "image_size": [w, h],
             "pixel_lengths": {
                 "wall_px": float(wall_px_len),
@@ -258,6 +262,7 @@ async def energy_ai_recognize(
 
         return JSONResponse({
             "success": True,
+            "inference": result["info"],
             "image_size": [w, h],
             "pixel_lengths": {
                 "wall_px": float(wall_px_len),
@@ -301,13 +306,18 @@ async def energy_ai_simulate(params: dict):
         win_length_m = win_px * scale
         
         # 如果缓存中存在 AI 数据，覆盖表单默认计算长度
-        params["wall_length_m"] = wall_length_m
-        params["window_length_m"] = win_length_m
+        if not np.isfinite(scale) or scale <= 0:
+            return JSONResponse({"error": "比例尺须为正数"}, status_code=400)
+        if pixel_lengths:
+            params["wall_length_m"] = wall_length_m
+            params["window_length_m"] = win_length_m
+            params["inference"] = geo_cache["inference"]
         
         # 物理度日数负荷计算
         results = calculate_building_energy(params, geo_cache)
         
         # 存入数据库
+        init_db()
         conn = sqlite3.connect(str(DB_PATH))
         cursor = conn.cursor()
         cursor.execute("""
@@ -337,6 +347,7 @@ async def get_energy_reports():
     获取能耗报告简要历史列表
     """
     try:
+        init_db()
         conn = sqlite3.connect(str(DB_PATH))
         cursor = conn.cursor()
         cursor.execute("""
@@ -368,6 +379,7 @@ async def get_energy_report_details(report_number: str):
     获取指定报告的参数和计算结果详情
     """
     try:
+        init_db()
         conn = sqlite3.connect(str(DB_PATH))
         cursor = conn.cursor()
         cursor.execute("""
@@ -392,20 +404,32 @@ async def get_energy_report_details(report_number: str):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "model": "M2_UNet_ResNet34_DA", "device": str(segmenter.device)}
+    backends = []
+    if find_spec("onnxruntime") is not None:
+        backends.append("onnx")
+    if inference.torch_ready():
+        backends.append("torch")
+    gpu = inference.cuda_name() if "torch" in backends else None
+    preferred = {}
+    available = {}
+    for model in MODELS:
+        available[model] = [b for b in ("onnx", "torch") if model_path(model, b).is_file()]
+        try:
+            backend, device, path = select_runtime(model)
+        except (FileNotFoundError, ImportError):
+            continue
+        if path.is_file() and backend in backends:
+            preferred[model] = dict(backend=backend, device=device)
+    default = preferred.get(CONFIG["default"], {})
+    return {"status": "ok", "model": CONFIG["default"], "version": CONFIG["version"],
+            "device": default.get("device", "unavailable").upper(),
+            "cuda": gpu, "backends": backends, "preferred": preferred, "available": available}
 
 
 @app.get("/api/model-info")
 async def model_info():
     return {
-        "name": "M2_UNet_ResNet34_DA",
-        "architecture": "UNet + ResNet34 Encoder",
-        "training": {
-            "dataset": "CubiCasa5K (5000 floor plans)",
-            "best_mIoU": 0.787,
-            "epochs": 100,
-            "domain_adaptation": True,
-        },
+        "name": CONFIG["default"], "models": MODELS, "version": CONFIG["version"],
         "classes": [
             {"id": 0, "name": "Background", "color": "#282828"},
             {"id": 1, "name": "Wall", "color": "#e74c3c"},
@@ -439,4 +463,4 @@ if __name__ == "__main__":
     print(f"  http://localhost:8070")
     print(f"  http://localhost:8070/energy")
     print(f"{'='*60}\n")
-    uvicorn.run(app, host="0.0.0.0", port=8070, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=8070, log_level="info")

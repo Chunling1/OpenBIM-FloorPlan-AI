@@ -12,6 +12,7 @@ from pathlib import Path
 import torch
 import segmentation_models_pytorch as smp
 import albumentations as A
+from deploy.floorplan_onnx import filter_annotation_overlap
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -103,7 +104,7 @@ def predict_with_probs(model, img_rgb, device):
 
 # ============ 后处理：去除假墙体 + 窗户增强 ============
 
-def postprocess_mask(pred, probs, img_shape, annotation_mask=None):
+def postprocess_mask(pred, probs, img_shape, annotation_mask=None, *, source_bgr=None):
     """
     1. 去除边缘附近的小面积假墙体（标注误检）
     2. 去除极细长的假墙体连通域
@@ -144,7 +145,6 @@ def postprocess_mask(pred, probs, img_shape, annotation_mask=None):
         # 过滤条件：
         # 1) 主要在边缘 且 面积小
         # 2) 极细长（标注线特征）
-        # 3) 如果annotation_mask存在，检查是否大量重叠标注区域
         should_remove = False
         
         if edge_ratio > 0.7 and area < (h * w * 0.01):
@@ -153,13 +153,10 @@ def postprocess_mask(pred, probs, img_shape, annotation_mask=None):
         if aspect > 15 and compactness < 0.1:
             should_remove = True  # 极细长线条
         
-        if annotation_mask is not None:
-            annot_overlap = (comp_mask & (annotation_mask > 0)).sum() / max(comp_mask.sum(), 1)
-            if annot_overlap > 0.3:
-                should_remove = True  # 大量重叠标注区域
-        
         if should_remove:
             result[comp_mask] = 0  # 设为背景
+
+    filter_annotation_overlap(result, labels, stats, probs[1], annotation_mask, source_bgr)
     
     # === 2. 窗户概率增强 ===
     # 对于当前被判为背景或墙体的像素，如果Window概率 > 阈值，强制设为Window
@@ -279,13 +276,13 @@ def main():
         cleaned_bgr, annot_mask = remove_annotations(orig_bgr)
         cleaned_rgb = cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)
         pred_b_raw, probs_b = predict_with_probs(model, cleaned_rgb, device)
-        pred_b = postprocess_mask(pred_b_raw, probs_b, orig_bgr.shape, annot_mask)
+        pred_b = postprocess_mask(pred_b_raw, probs_b, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         print(f"  [B] Clean+PostProc:     {get_stats_str(pred_b)}")
         
         # ---- 方案C: 去标注色 + 白底预处理 + 推理 + 后处理 ----
         preprocessed_rgb = preprocess_dark_cad(cleaned_bgr)
         pred_c_raw, probs_c = predict_with_probs(model, preprocessed_rgb, device)
-        pred_c = postprocess_mask(pred_c_raw, probs_c, orig_bgr.shape, annot_mask)
+        pred_c = postprocess_mask(pred_c_raw, probs_c, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         print(f"  [C] Clean+White+Post:   {get_stats_str(pred_c)}")
         
         # ---- 方案D: 去标注色 + 白底 + 推理（不后处理，做对照） ----

@@ -4,8 +4,9 @@ import numpy as np
 import cv2
 from pathlib import Path
 import torch
-import segmentation_models_pytorch as smp
 import albumentations as A
+
+from deploy.floorplan_onnx import filter_annotation_overlap
 
 class FloorplanSegmenter:
     """
@@ -33,15 +34,12 @@ class FloorplanSegmenter:
         ])
         
     def _load_model(self, model_path):
-        model = smp.Unet(encoder_name="resnet34", encoder_weights=None,
-                         in_channels=3, classes=self.num_classes)
-        ckpt = torch.load(str(model_path), map_location='cpu', weights_only=False)
-        if 'model_state_dict' in ckpt:
-            model.load_state_dict(ckpt['model_state_dict'])
-        else:
-            model.load_state_dict(ckpt)
-        model.eval()
-        return model
+        from model_arch import load_net
+        from predict import MODELS
+        path = Path(model_path)
+        if not path.exists() and path.name == MODELS['M2-DA']['legacy']:
+            path = path.with_name(MODELS['M2-DA']['torch'])
+        return load_net(MODELS['M2-DA'], path)
 
     def remove_annotations(self, img_bgr):
         """预处理：移除标注线颜色"""
@@ -77,7 +75,7 @@ class FloorplanSegmenter:
         result = cv2.addWeighted(enhanced, 0.4, binary, 0.6, 0)
         return cv2.cvtColor(result, cv2.COLOR_GRAY2RGB)
 
-    def postprocess_mask(self, pred, probs, img_shape, annotation_mask=None):
+    def postprocess_mask(self, pred, probs, img_shape, annotation_mask=None, *, source_bgr=None):
         """后处理：去噪、去假墙、门窗增强"""
         h, w = img_shape[:2]
         result = pred.copy()
@@ -108,13 +106,10 @@ class FloorplanSegmenter:
                 should_remove = True
             if aspect > 15 and compactness < 0.1:
                 should_remove = True
-            if annotation_mask is not None:
-                annot_overlap = (comp_mask & (annotation_mask > 0)).sum() / max(comp_mask.sum(), 1)
-                if annot_overlap > 0.3:
-                    should_remove = True
-                    
             if should_remove:
                 result[comp_mask] = 0
+
+        filter_annotation_overlap(result, labels, stats, probs[1], annotation_mask, source_bgr)
         
         # 2. 门窗增强
         window_boost = (probs[2] > 0.15) & (result == 0)
@@ -158,7 +153,7 @@ class FloorplanSegmenter:
         pred_raw = probs_full.argmax(axis=0).astype(np.uint8)
         
         if use_preprocessing:
-            pred_final = self.postprocess_mask(pred_raw, probs_full, orig_bgr.shape, annot_mask)
+            pred_final = self.postprocess_mask(pred_raw, probs_full, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         else:
             pred_final = pred_raw
             

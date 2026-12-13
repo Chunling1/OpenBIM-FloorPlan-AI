@@ -52,11 +52,11 @@ def calculate_building_energy(params, geometry_data):
         wall_length = math.sqrt(floor_area) * 4
         
     window_length = float(params.get("window_length_m", 0))
-    if window_length <= 0:
+    if "window_length_m" not in params:
         window_length = wall_length * 0.25 # 估算窗长
         
     wall_area = wall_length * height * floors
-    window_area = window_length * height * floors
+    window_area = max(0, window_length) * min(height, float(params.get("window_height_m", 1.5))) * floors
     
     # 传热系数 U-value
     u_wall = float(params.get("u_wall", 0.55))
@@ -146,11 +146,11 @@ def calculate_building_energy(params, geometry_data):
         rating = "E"
         
     rating_labels = {
-        "A": "超低能耗",
-        "B": "低能耗",
-        "C": "国家节能",
-        "D": "一般能效",
-        "E": "高能耗"
+        "A": "示例最低档",
+        "B": "示例较低档",
+        "C": "示例中档",
+        "D": "示例较高档",
+        "E": "示例最高档"
     }
     
     return {

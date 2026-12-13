@@ -19,6 +19,7 @@ from pathlib import Path
 import torch
 import segmentation_models_pytorch as smp
 import albumentations as A
+from deploy.floorplan_onnx import filter_annotation_overlap
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -122,7 +123,7 @@ def predict_with_probs(model, img_rgb, device):
 
 # ============ 后处理 ============
 
-def postprocess_mask(pred, probs, img_shape, annotation_mask=None):
+def postprocess_mask(pred, probs, img_shape, annotation_mask=None, *, source_bgr=None):
     h, w = img_shape[:2]
     result = pred.copy()
     
@@ -150,12 +151,10 @@ def postprocess_mask(pred, probs, img_shape, annotation_mask=None):
             should_remove = True
         if aspect > 15 and compactness < 0.08:
             should_remove = True
-        if annotation_mask is not None:
-            annot_overlap = (comp_mask & (annotation_mask > 0)).sum() / max(comp_mask.sum(), 1)
-            if annot_overlap > 0.3:
-                should_remove = True
         if should_remove:
             result[comp_mask] = 0
+
+    filter_annotation_overlap(result, labels, stats, probs[1], annotation_mask, source_bgr)
     
     window_boost = (probs[2] > 0.15) & (result == 0)
     result[window_boost] = 2
@@ -558,7 +557,7 @@ def main():
         
         t0 = time.time()
         pred_pp, probs_pp = predict_with_probs(model_da, preprocessed_rgb, device)
-        pred_final = postprocess_mask(pred_pp, probs_pp, orig_bgr.shape, annot_mask)
+        pred_final = postprocess_mask(pred_pp, probs_pp, orig_bgr.shape, annot_mask, source_bgr=orig_bgr)
         t_pp = time.time() - t0
         
         stats_pp = compute_segmentation_stats(pred_final, orig_bgr.shape)
