@@ -217,6 +217,8 @@ python geometry_metrics.py benchmark-output
 
 ---
 
+<a name="-标注工具"></a>
+
 ## 🖌️ 标注工具
 
 内置浏览器端语义标注工具，支持对自定义建筑平面图进行像素级标注。
